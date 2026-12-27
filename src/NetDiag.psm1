@@ -1,10 +1,10 @@
-# NetDiag v16.1 - PowerShell Module Entrypoint
+# NetDiag v16.4 - PowerShell Module Entrypoint
 # Allows external scripts, RMM tools, and CLI sessions to import and run NetDiag tests headlessly.
 
 $coreDir  = Join-Path $PSScriptRoot "Core"
 $testsDir = Join-Path $PSScriptRoot "Tests"
 
-foreach ($file in @("ParallelHelpers.ps1", "TestRegistry.ps1", "Installer.ps1")) {
+foreach ($file in @("ParallelHelpers.ps1", "TestRegistry.ps1", "Installer.ps1", "SiteConfig.ps1", "NetworkTools.ps1")) {
     $fullPath = Join-Path $coreDir $file
     if (Test-Path -Path $fullPath) {
         . $fullPath
@@ -53,12 +53,18 @@ function Invoke-NetDiagSuite {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $results = New-Object System.Collections.ArrayList
 
-    # Build isolated RunspacePool with all helpers and test functions loaded
+    # Build isolated RunspacePool with all helpers, config, and test functions loaded
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     $fnNames = @(
         "Invoke-ParallelPing",
         "Invoke-ParallelDnsResolve",
-        "Invoke-ParallelTcpConnect"
+        "Invoke-ParallelTcpConnect",
+        "Get-NetDiagDataDirectory",
+        "Get-NetDiagSiteConfigPath",
+        "Get-NetDiagDefaultSiteConfig",
+        "Get-NetDiagSiteConfig",
+        "Get-StaticNetworkAdapters",
+        "Invoke-DHCPRenewConsistencyTest"
     ) + @($registry | ForEach-Object { $_.Command })
 
     foreach ($fnName in ($fnNames | Select-Object -Unique)) {
@@ -133,16 +139,26 @@ Export-ModuleMember -Function @(
     "Get-NetDiagInstallConfig",
     "Test-NetDiagInstalled",
     "Invoke-NetDiagInstall",
+    "Get-NetDiagDataDirectory",
+    "Get-NetDiagSiteConfigPath",
+    "Get-NetDiagDefaultSiteConfig",
+    "Get-NetDiagSiteConfig",
+    "Initialize-NetDiagSiteConfigFile",
+    "Get-StaticNetworkAdapters",
+    "Invoke-SwitchStaticToDHCP",
+    "Invoke-DHCPRenewConsistencyTest",
     "Invoke-NetDiagSuite",
     "Invoke-ParallelPing",
     "Invoke-ParallelDnsResolve",
     "Invoke-ParallelTcpConnect",
     "Invoke-PhysicalLinkTest",
     "Invoke-DHCPAndIPHealthTest",
+    "Invoke-DHCPServerTrackerTest",
     "Invoke-LocalGatewayPingTest",
     "Invoke-ISPGatewayPingTest",
     "Invoke-LatencyJitterTest",
     "Invoke-TraceRouteTest",
+    "Invoke-SiteTargetsTest",
     "Invoke-DNSServersPerInterfaceTest",
     "Invoke-LocalDNSTest",
     "Invoke-PublicDNSTest",
@@ -151,5 +167,6 @@ Export-ModuleMember -Function @(
     "Invoke-HTTPAndCaptivePortalTest",
     "Invoke-PathMTUTest",
     "Invoke-CloudServicesTest",
+    "Invoke-ExternalPortScanTest",
     "Invoke-IPConfigTask"
 )

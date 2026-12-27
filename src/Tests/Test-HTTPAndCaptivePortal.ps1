@@ -34,7 +34,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/16.3"
+            $req.UserAgent = "NetDiag/16.4"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {

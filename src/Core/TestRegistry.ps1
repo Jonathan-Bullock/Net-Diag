@@ -1,8 +1,8 @@
-# NetDiag v16.3 - Central Test Registry
+# NetDiag v16.4 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
 # the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.3"
+$script:NetDiagVersion = "16.4"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -27,6 +27,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
+        },
+        [PSCustomObject]@{
+            Id                  = "DHCPServerTracker"
+            Name                = "DHCP Server Tracker"
+            Group               = "Physical Link"
+            Command             = "Invoke-DHCPServerTrackerTest"
+            File                = "Test-DHCPServerTracker.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Logs DHCP server IP/MAC to a persistent baseline file and alerts if the DHCP server MAC address changes."
         },
         [PSCustomObject]@{
             Id                  = "LocalGatewayPing"
@@ -71,6 +82,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Runs a fast parallel traceroute (TTL 1..20 simultaneously) with parallel reverse DNS."
+        },
+        [PSCustomObject]@{
+            Id                  = "SiteTargets"
+            Name                = "Site Devices"
+            Group               = "GateWay"
+            Command             = "Invoke-SiteTargetsTest"
+            File                = "Test-SiteTargets.ps1"
+            Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Tests site-specific devices/ports configured in netdiag-site.json (skipped if none configured)."
         },
         [PSCustomObject]@{
             Id                  = "DNSServersPerInterface"
@@ -159,6 +181,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Pings 15 major cloud and public infrastructure endpoints concurrently."
+        },
+        [PSCustomObject]@{
+            Id                  = "ExternalPortScan"
+            Name                = "External Port Scan"
+            Group               = "External"
+            Command             = "Invoke-ExternalPortScanTest"
+            File                = "Test-ExternalPortScan.ps1"
+            Helpers             = @("Invoke-ParallelTcpConnect")
+            IncludeInRunAll     = $false
+            IncludeInIndividual = $true
+            Description         = "Scans common external TCP ports on the detected WAN IP (or a custom host via Advanced -> Network Tools)."
         },
         [PSCustomObject]@{
             Id                  = "IPConfig"

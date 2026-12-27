@@ -1,4 +1,4 @@
-# NetDiag v16.3 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v16.4 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # Run directly from src/ during development, or build a single-file release with Build-NetDiag.ps1.
 
@@ -350,11 +350,11 @@ function Invoke-ParallelTcpConnect {
 }
 
 # --- Source: src/Core/TestRegistry.ps1 ---
-# NetDiag v16.3 - Central Test Registry
+# NetDiag v16.4 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
 # the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.3"
+$script:NetDiagVersion = "16.4"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -379,6 +379,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
+        },
+        [PSCustomObject]@{
+            Id                  = "DHCPServerTracker"
+            Name                = "DHCP Server Tracker"
+            Group               = "Physical Link"
+            Command             = "Invoke-DHCPServerTrackerTest"
+            File                = "Test-DHCPServerTracker.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Logs DHCP server IP/MAC to a persistent baseline file and alerts if the DHCP server MAC address changes."
         },
         [PSCustomObject]@{
             Id                  = "LocalGatewayPing"
@@ -423,6 +434,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Runs a fast parallel traceroute (TTL 1..20 simultaneously) with parallel reverse DNS."
+        },
+        [PSCustomObject]@{
+            Id                  = "SiteTargets"
+            Name                = "Site Devices"
+            Group               = "GateWay"
+            Command             = "Invoke-SiteTargetsTest"
+            File                = "Test-SiteTargets.ps1"
+            Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Tests site-specific devices/ports configured in netdiag-site.json (skipped if none configured)."
         },
         [PSCustomObject]@{
             Id                  = "DNSServersPerInterface"
@@ -513,6 +535,17 @@ function Get-NetDiagTestRegistry {
             Description         = "Pings 15 major cloud and public infrastructure endpoints concurrently."
         },
         [PSCustomObject]@{
+            Id                  = "ExternalPortScan"
+            Name                = "External Port Scan"
+            Group               = "External"
+            Command             = "Invoke-ExternalPortScanTest"
+            File                = "Test-ExternalPortScan.ps1"
+            Helpers             = @("Invoke-ParallelTcpConnect")
+            IncludeInRunAll     = $false
+            IncludeInIndividual = $true
+            Description         = "Scans common external TCP ports on the detected WAN IP (or a custom host via Advanced -> Network Tools)."
+        },
+        [PSCustomObject]@{
             Id                  = "IPConfig"
             Name                = "IP Configuration"
             Group               = "Advanced"
@@ -532,7 +565,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "16.3")
+    param([string]$Version = "16.4")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -551,7 +584,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "16.3")
+    param([string]$Version = "16.4")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -628,7 +661,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "16.3",
+        [string]$Version = "16.4",
         [string]$ScriptRoot = $null
     )
 
@@ -669,7 +702,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "16.3",
+        [string]$Version = "16.4",
         [string]$SourceExePath = $null
     )
 
@@ -792,6 +825,385 @@ try {
     } finally {
         Remove-Item -Path $tempScript -Force -ErrorAction SilentlyContinue
         Remove-Item -Path $logPath    -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# --- Source: src/Core/SiteConfig.ps1 ---
+# NetDiag v16.4 - Site Setting Config File Support (Issue #8)
+# Loads/saves site-specific device targets, custom port scan lists, and DHCP baseline paths
+# from netdiag-site.json so technicians can verify site-critical servers/printers/firewalls.
+
+function Get-NetDiagDataDirectory {
+    $progData = Join-Path $env:ProgramData "NetDiag"
+    try {
+        if (-not (Test-Path -Path $progData)) {
+            New-Item -Path $progData -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+        $probe = Join-Path $progData ".write-test"
+        Set-Content -Path $probe -Value "ok" -ErrorAction Stop
+        Remove-Item -Path $probe -Force -ErrorAction SilentlyContinue
+        return $progData
+    } catch {
+        $userData = Join-Path $env:APPDATA "NetDiag"
+        if (-not (Test-Path -Path $userData)) {
+            New-Item -Path $userData -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+        }
+        return $userData
+    }
+}
+
+function Get-NetDiagSiteConfigPath {
+    param([string]$SearchRoot = $null)
+
+    $candidates = New-Object System.Collections.ArrayList
+    if ($SearchRoot) {
+        [void]$candidates.Add((Join-Path $SearchRoot "netdiag-site.json"))
+        $parent = Split-Path -Path $SearchRoot -Parent
+        if ($parent) {
+            [void]$candidates.Add((Join-Path $parent "netdiag-site.json"))
+        }
+    }
+    try {
+        $procDir = Split-Path -Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Parent
+        if ($procDir) { [void]$candidates.Add((Join-Path $procDir "netdiag-site.json")) }
+    } catch { }
+    [void]$candidates.Add((Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.json"))
+    [void]$candidates.Add((Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.json"))
+
+    foreach ($p in ($candidates | Select-Object -Unique)) {
+        if ($p -and (Test-Path -Path $p)) {
+            return $p
+        }
+    }
+    return (Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json")
+}
+
+function Get-NetDiagDefaultSiteConfig {
+    return [PSCustomObject]@{
+        SiteName          = "Default Site"
+        CustomTargets     = @(
+            # Add site-specific devices/services here, e.g.:
+            # @{ Name = "Firewall"; Host = "192.168.1.1"; Port = 443 }
+        )
+        ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
+        DhcpBaselinePath  = ""
+    }
+}
+
+function Get-NetDiagSiteConfig {
+    param([string]$ConfigPath = $null)
+
+    $resolvedPath = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    $defaultCfg   = Get-NetDiagDefaultSiteConfig
+
+    if (-not (Test-Path -Path $resolvedPath)) {
+        return [PSCustomObject]@{
+            ConfigPath        = $resolvedPath
+            Exists            = $false
+            SiteName          = $defaultCfg.SiteName
+            CustomTargets     = @()
+            ExternalScanPorts = $defaultCfg.ExternalScanPorts
+            DhcpBaselinePath  = ""
+            LoadError         = $null
+        }
+    }
+
+    try {
+        $raw = Get-Content -Path $resolvedPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        $targets = @()
+        if ($raw.CustomTargets) { $targets = @($raw.CustomTargets) }
+        $ports = if ($raw.ExternalScanPorts -and @($raw.ExternalScanPorts).Count -gt 0) {
+            @($raw.ExternalScanPorts | ForEach-Object { [int]$_ })
+        } else {
+            $defaultCfg.ExternalScanPorts
+        }
+        return [PSCustomObject]@{
+            ConfigPath        = $resolvedPath
+            Exists            = $true
+            SiteName          = if ($raw.SiteName) { $raw.SiteName } else { $defaultCfg.SiteName }
+            CustomTargets     = $targets
+            ExternalScanPorts = $ports
+            DhcpBaselinePath  = if ($raw.DhcpBaselinePath) { $raw.DhcpBaselinePath } else { "" }
+            LoadError         = $null
+        }
+    } catch {
+        return [PSCustomObject]@{
+            ConfigPath        = $resolvedPath
+            Exists            = $true
+            SiteName          = $defaultCfg.SiteName
+            CustomTargets     = @()
+            ExternalScanPorts = $defaultCfg.ExternalScanPorts
+            DhcpBaselinePath  = ""
+            LoadError         = $_.Exception.Message
+        }
+    }
+}
+
+function Initialize-NetDiagSiteConfigFile {
+    param([string]$ConfigPath = $null)
+
+    $targetPath = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    if (-not (Test-Path -Path $targetPath)) {
+        $dir = Split-Path -Path $targetPath -Parent
+        if ($dir -and -not (Test-Path -Path $dir)) {
+            New-Item -Path $dir -ItemType Directory -Force | Out-Null
+        }
+        $template = [PSCustomObject]@{
+            SiteName          = "Office Site"
+            CustomTargets     = @(
+                [PSCustomObject]@{ Name = "Local Router";    Host = "192.168.1.1"; Port = 443 },
+                [PSCustomObject]@{ Name = "Internal Server"; Host = "192.168.1.10"; Port = 445 }
+            )
+            ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
+            DhcpBaselinePath  = ""
+        }
+        $json = $template | ConvertTo-Json -Depth 4
+        Set-Content -Path $targetPath -Value $json -Encoding UTF8
+    }
+    return $targetPath
+}
+
+# --- Source: src/Core/NetworkTools.ps1 ---
+# NetDiag v16.4 - Network Remediation & Advanced Utilities
+# Implements:
+#   - Issue #6: Switch from Static IP/DNS to DHCP with automatic ipconfig /all backup & UAC elevation
+#   - Issue #1 (comment): Multi-cycle DHCP release/renew stability check with static-IP safety guard
+
+function Get-StaticNetworkAdapters {
+    $staticList = New-Object System.Collections.ArrayList
+    try {
+        $adapters = @(Get-NetAdapter -ErrorAction Stop)
+        foreach ($ad in $adapters) {
+            $manualIps = @(Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.PrefixOrigin -eq "Manual" -or $_.SuffixOrigin -eq "Manual" })
+            $ipIface = Get-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            $dhcpDisabled = ($ipIface -and $ipIface.Dhcp -eq "Disabled")
+
+            if ($manualIps.Count -gt 0 -or $dhcpDisabled) {
+                [void]$staticList.Add([PSCustomObject]@{
+                    Name        = $ad.Name
+                    Status      = $ad.Status
+                    IPAddresses = @($manualIps | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+                    Dhcp        = if ($ipIface) { $ipIface.Dhcp.ToString() } else { "Unknown" }
+                })
+            }
+        }
+    } catch { }
+    return $staticList.ToArray()
+}
+
+function Invoke-SwitchStaticToDHCP {
+    param(
+        [string[]]$AdapterNames = @()
+    )
+
+    $timestamp  = Get-Date -Format "yyyyMMdd-HH-mm"
+    $backupDir  = "C:\NetDiag-Backups"
+    $backupFile = Join-Path $backupDir "DHCPenabled$timestamp.txt"
+    $logPath    = Join-Path $env:TEMP ("NetDiag-SwitchDHCP-" + [Guid]::NewGuid().ToString("N") + ".log")
+    $tempScript = Join-Path $env:TEMP ("NetDiag-SwitchDHCP-" + [Guid]::NewGuid().ToString("N") + ".ps1")
+
+    if (-not $AdapterNames -or $AdapterNames.Count -eq 0) {
+        try {
+            $AdapterNames = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" } | ForEach-Object { $_.Name })
+        } catch {
+            return [PSCustomObject]@{ Success = $false; BackupFile = $null; Message = "Failed to enumerate network adapters: $($_.Exception.Message)" }
+        }
+    }
+
+    if ($AdapterNames.Count -eq 0) {
+        return [PSCustomObject]@{ Success = $false; BackupFile = $null; Message = "No active adapters found to switch to DHCP." }
+    }
+
+    $quotedAdapters = ($AdapterNames | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ", "
+    $escBackupDir   = $backupDir.Replace("'", "''")
+    $escBackupFile  = $backupFile.Replace("'", "''")
+    $escLogPath     = $logPath.Replace("'", "''")
+
+    $scriptBody = @"
+`$ErrorActionPreference = 'Stop'
+`$BackupDir  = '$escBackupDir'
+`$BackupFile = '$escBackupFile'
+`$LogPath    = '$escLogPath'
+`$Adapters   = @($quotedAdapters)
+
+try {
+    if (-not (Test-Path -Path `$BackupDir)) {
+        New-Item -Path `$BackupDir -ItemType Directory -Force | Out-Null
+    }
+
+    ipconfig /all | Out-File -FilePath `$BackupFile -Encoding UTF8
+
+    `$changed = New-Object System.Collections.ArrayList
+    foreach (`$name in `$Adapters) {
+        netsh interface ip set address name="`$name" source=dhcp | Out-Null
+        netsh interface ip set dns name="`$name" source=dhcp | Out-Null
+        [void]`$changed.Add(`$name)
+    }
+
+    Set-Content -Path `$LogPath -Value ("OK|" + `$BackupFile + "|" + (`$changed -join ", ")) -Encoding UTF8
+} catch {
+    Set-Content -Path `$LogPath -Value ("ERROR|" + `$_.Exception.Message) -Encoding UTF8
+    exit 1
+}
+"@
+
+    try {
+        Set-Content -Path $tempScript -Value $scriptBody -Encoding UTF8
+        $psExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+        if (-not (Test-Path -Path $psExe)) { $psExe = "powershell.exe" }
+
+        $argList = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$tempScript`""
+        $isAdmin = $false
+        try {
+            $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $pr = New-Object System.Security.Principal.WindowsPrincipal($id)
+            $isAdmin = $pr.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch { }
+
+        if ($isAdmin) {
+            $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Wait -PassThru -WindowStyle Hidden
+        } else {
+            $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Verb RunAs -Wait -PassThru
+        }
+
+        $logContent = if (Test-Path -Path $logPath) { (Get-Content -Path $logPath -Raw).Trim() } else { "" }
+        if ($logContent.StartsWith("OK|")) {
+            $parts = $logContent.Split("|")
+            return [PSCustomObject]@{
+                Success    = $true
+                BackupFile = $parts[1]
+                Message    = "Switched adapter(s) to DHCP: $($parts[2])`r`nPrevious configuration backed up to: $($parts[1])"
+            }
+        } elseif ($logContent.StartsWith("ERROR|")) {
+            return [PSCustomObject]@{
+                Success    = $false
+                BackupFile = $null
+                Message    = $logContent.Substring(6)
+            }
+        } else {
+            return [PSCustomObject]@{
+                Success    = $false
+                BackupFile = $null
+                Message    = "Operation cancelled or did not complete."
+            }
+        }
+    } catch {
+        return [PSCustomObject]@{
+            Success    = $false
+            BackupFile = $null
+            Message    = "Switch to DHCP cancelled or failed: $($_.Exception.Message)"
+        }
+    } finally {
+        Remove-Item -Path $tempScript -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path $logPath    -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-DHCPRenewConsistencyTest {
+    param(
+        [int]$Cycles = 2,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw    = [System.Diagnostics.Stopwatch]::StartNew()
+    $text  = "DHCP Release/Renew Consistency Test ($Cycles cycles):`r`n"
+    $color = "Green"
+    $passed = $true
+    $snapshots = New-Object System.Collections.ArrayList
+
+    try {
+        # Safety guard: identify and skip any static adapters; only test DHCP-enabled adapters
+        $staticAdapters = @(Get-StaticNetworkAdapters)
+        if ($staticAdapters.Count -gt 0) {
+            $names = ($staticAdapters | ForEach-Object { "$($_.Name) ($($_.IPAddresses -join ', '))" }) -join "; "
+            $text += " - WARNING: Static IP adapter(s) detected and preserved (not cleared): $names`r`n"
+        }
+
+        $dhcpConfigs = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -ErrorAction Stop |
+            Where-Object { $_.IPEnabled -and $_.DHCPEnabled })
+
+        if ($dhcpConfigs.Count -eq 0) {
+            $text  += " - SKIPPED: No active DHCP-enabled network adapters found.`r`n"
+            $sw.Stop()
+            return [PSCustomObject]@{
+                Name       = "DHCP Renew Consistency"
+                Group      = "Physical Link"
+                Passed     = $false
+                Skipped    = $true
+                DurationMs = [int]$sw.ElapsedMilliseconds
+                Data       = @()
+                Lines      = @(@{ Text = $text.TrimEnd(); Color = "Black" })
+            }
+        }
+
+        $seenByAdapter = @{}
+        for ($cycle = 1; $cycle -le $Cycles; $cycle++) {
+            if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+            $text += " - Cycle ${cycle} of ${Cycles}:`r`n"
+
+            foreach ($cfg in $dhcpConfigs) {
+                $ifaceName = $cfg.Description
+                try {
+                    $rel = Invoke-CimMethod -InputObject $cfg -MethodName ReleaseDHCPLease -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 300
+                    $ren = Invoke-CimMethod -InputObject $cfg -MethodName RenewDHCPLease -ErrorAction Stop
+                    Start-Sleep -Milliseconds 500
+
+                    $refreshed = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "Index = $($cfg.Index)" -ErrorAction Stop
+                    $ip   = if ($refreshed.IPAddress) { ($refreshed.IPAddress | Where-Object { $_ -notlike "*:*" } | Select-Object -First 1) } else { "-" }
+                    $mask = if ($refreshed.IPSubnet)  { ($refreshed.IPSubnet  | Select-Object -First 1) } else { "-" }
+                    $gw   = if ($refreshed.DefaultIPGateway) { ($refreshed.DefaultIPGateway | Select-Object -First 1) } else { "-" }
+                    $srv  = if ($refreshed.DHCPServer) { $refreshed.DHCPServer } else { "-" }
+
+                    $sig = "$srv|$mask|$gw"
+                    $snap = [PSCustomObject]@{
+                        Cycle      = $cycle
+                        Adapter    = $ifaceName
+                        IP         = $ip
+                        SubnetMask = $mask
+                        Gateway    = $gw
+                        DhcpServer = $srv
+                    }
+                    [void]$snapshots.Add($snap)
+                    $text += "   - ${ifaceName}: IP=$ip Mask=$mask GW=$gw DHCP=$srv`r`n"
+
+                    if (-not $seenByAdapter.ContainsKey($ifaceName)) {
+                        $seenByAdapter[$ifaceName] = $sig
+                    } elseif ($seenByAdapter[$ifaceName] -ne $sig) {
+                        $passed = $false
+                        $color  = "Red"
+                        $text  += "   - ALERT: Inconsistent DHCP response on $ifaceName! Previous=$($seenByAdapter[$ifaceName]) vs Current=$sig (possible rogue DHCP server)`r`n"
+                    }
+                } catch {
+                    $passed = $false
+                    $color  = "Red"
+                    $text  += "   - ${ifaceName}: Renew failed (Administrator rights may be required): $($_.Exception.Message)`r`n"
+                }
+            }
+        }
+
+        if ($passed) {
+            $text += " - Consistency Check: PASSED (same DHCP server, subnet mask, and gateway across all $Cycles cycles).`r`n"
+        }
+    } catch {
+        $passed = $false
+        $color  = "Red"
+        $text  += " - Error running DHCP consistency test: $($_.Exception.Message)`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^DHCP Release/Renew Consistency Test", "DHCP Release/Renew Consistency Test (${elapsedSec}s) -"
+
+    return [PSCustomObject]@{
+        Name       = "DHCP Renew Consistency"
+        Group      = "Physical Link"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = $snapshots.ToArray()
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
 }
 
@@ -1028,6 +1440,217 @@ function Invoke-DHCPAndIPHealthTest {
             HasWarning = $hasWarning
         }
         Lines      = $lines.ToArray()
+    }
+}
+
+# --- Source: src/Tests/Test-DHCPServerTracker.ps1 ---
+# NetDiag v16.4 - DHCP Server MAC Tracking & Rogue Change Detection (Issue #1)
+# Records each DHCP server's IP, MAC address, and timestamp to a local JSON baseline file.
+# On subsequent runs, alerts if the MAC address for a known DHCP server IP has changed.
+
+function Invoke-DHCPServerTrackerTest {
+    param(
+        [string]$BaselinePath = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw      = [System.Diagnostics.Stopwatch]::StartNew()
+    $text    = "DHCP Server MAC Tracker Test:`r`n"
+    $passed  = $true
+    $skipped = $false
+    $color   = "Green"
+    $nowStr  = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $results = New-Object System.Collections.ArrayList
+
+    # Resolve persistent baseline file path
+    if (-not $BaselinePath) {
+        if (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+            $siteCfg = Get-NetDiagSiteConfig
+            if ($siteCfg -and $siteCfg.DhcpBaselinePath) {
+                $BaselinePath = $siteCfg.DhcpBaselinePath
+            }
+        }
+    }
+    if (-not $BaselinePath) {
+        $dataDir = if (Get-Command -Name "Get-NetDiagDataDirectory" -ErrorAction SilentlyContinue) {
+            Get-NetDiagDataDirectory
+        } else {
+            $fallback = Join-Path $env:APPDATA "NetDiag"
+            if (-not (Test-Path -Path $fallback)) { New-Item -Path $fallback -ItemType Directory -Force | Out-Null }
+            $fallback
+        }
+        $BaselinePath = Join-Path $dataDir "dhcp-servers.json"
+    }
+
+    function Resolve-MacAddressForIP {
+        param([string]$IpAddress)
+        # 1. Check Windows Neighbor Cache (ARP)
+        try {
+            $nbr = Get-NetNeighbor -IPAddress $IpAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne "00-00-00-00-00-00" } |
+                Select-Object -First 1
+            if ($nbr) { return $nbr.LinkLayerAddress.ToUpperInvariant() }
+        } catch { }
+
+        # 2. Send a quick ping to populate ARP cache, then re-check
+        try {
+            $ping = New-Object System.Net.NetworkInformation.Ping
+            try { [void]$ping.Send($IpAddress, 500) } finally { $ping.Dispose() }
+            $nbr = Get-NetNeighbor -IPAddress $IpAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne "00-00-00-00-00-00" } |
+                Select-Object -First 1
+            if ($nbr) { return $nbr.LinkLayerAddress.ToUpperInvariant() }
+        } catch { }
+
+        # 3. Fallback to arp -a
+        try {
+            $arpLine = (arp -a $IpAddress 2>$null) | Select-String -Pattern ([regex]::Escape($IpAddress))
+            if ($arpLine -and ($arpLine.ToString() -match '([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}')) {
+                return $matches[0].Replace(":", "-").ToUpperInvariant()
+            }
+        } catch { }
+
+        return $null
+    }
+
+    try {
+        $dhcpNics = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -ErrorAction Stop |
+            Where-Object { $_.IPEnabled -and $_.DHCPEnabled -and -not [string]::IsNullOrWhiteSpace($_.DHCPServer) -and $_.DHCPServer -ne "255.255.255.255" })
+
+        if ($dhcpNics.Count -eq 0) {
+            $skipped = $true
+            $passed  = $false
+            $color   = "Black"
+            $text   += " - SKIPPED: No active DHCP-assigned network adapters found.`r`n"
+        } else {
+            # Load existing baseline dictionary (keyed by DHCP Server IP)
+            $store = @{}
+            if (Test-Path -Path $BaselinePath) {
+                try {
+                    $loaded = Get-Content -Path $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json
+                    if ($loaded) {
+                        foreach ($prop in $loaded.PSObject.Properties) {
+                            $hist = @()
+                            if ($prop.Value.History) { $hist = @($prop.Value.History) }
+                            $store[$prop.Name] = [PSCustomObject]@{
+                                DhcpServerIP = $prop.Name
+                                CurrentMac   = $prop.Value.CurrentMac
+                                FirstSeen    = $prop.Value.FirstSeen
+                                LastSeen     = $prop.Value.LastSeen
+                                History      = $hist
+                            }
+                        }
+                    }
+                } catch {
+                    $text += " - Note: Could not read previous baseline ($($_.Exception.Message)); starting fresh.`r`n"
+                }
+            }
+
+            $storeDirty = $false
+            foreach ($nic in $dhcpNics) {
+                $dhcpIp = $nic.DHCPServer
+                $mac    = Resolve-MacAddressForIP -IpAddress $dhcpIp
+                $macLabel = if ($mac) { $mac } else { "Unavailable (off-subnet or ARP blocked)" }
+
+                $statusLabel = "OK"
+                $previousMac = $null
+                $prevSeen    = $null
+
+                if (-not $mac) {
+                    $statusLabel = "UnresolvedMAC"
+                    $text += " - Adapter: $($nic.Description)`r`n"
+                    $text += "   - DHCP Server IP: $dhcpIp | MAC: $macLabel`r`n"
+                    if ($color -eq "Green") { $color = "DarkOrange" }
+                } elseif ($store.ContainsKey($dhcpIp)) {
+                    $existing = $store[$dhcpIp]
+                    if ($existing.CurrentMac -and ($existing.CurrentMac -ne $mac)) {
+                        $statusLabel = "MAC_CHANGED"
+                        $previousMac = $existing.CurrentMac
+                        $prevSeen    = $existing.LastSeen
+                        $passed      = $false
+                        $color       = "Red"
+
+                        $changeEntry = [PSCustomObject]@{
+                            ChangedAt   = $nowStr
+                            PreviousMac = $previousMac
+                            NewMac      = $mac
+                            Adapter     = $nic.Description
+                        }
+                        $existing.History    = @($existing.History) + @($changeEntry)
+                        $existing.CurrentMac = $mac
+                        $existing.LastSeen   = $nowStr
+                        $storeDirty          = $true
+
+                        $text += " - Adapter: $($nic.Description)`r`n"
+                        $text += "   - ALERT: DHCP Server MAC CHANGED for $dhcpIp!`r`n"
+                        $text += "   - Detected At: $nowStr`r`n"
+                        $text += "   - Previous MAC: $previousMac (last seen $prevSeen)`r`n"
+                        $text += "   - Current MAC:  $mac`r`n"
+                    } else {
+                        $statusLabel = "Matched"
+                        $existing.LastSeen = $nowStr
+                        $storeDirty = $true
+                        $text += " - Adapter: $($nic.Description)`r`n"
+                        $text += "   - DHCP Server $dhcpIp -> MAC $mac : PASSED (unchanged since $($existing.FirstSeen))`r`n"
+                    }
+                } else {
+                    $statusLabel = "BaselineRecorded"
+                    $store[$dhcpIp] = [PSCustomObject]@{
+                        DhcpServerIP = $dhcpIp
+                        CurrentMac   = $mac
+                        FirstSeen    = $nowStr
+                        LastSeen     = $nowStr
+                        History      = @()
+                    }
+                    $storeDirty = $true
+                    $text += " - Adapter: $($nic.Description)`r`n"
+                    $text += "   - DHCP Server $dhcpIp -> MAC $mac : BASELINE RECORDED ($nowStr)`r`n"
+                }
+
+                [void]$results.Add([PSCustomObject]@{
+                    Adapter      = $nic.Description
+                    DhcpServerIP = $dhcpIp
+                    CurrentMac   = $mac
+                    PreviousMac  = $previousMac
+                    Status       = $statusLabel
+                    Timestamp    = $nowStr
+                })
+            }
+
+            if ($storeDirty) {
+                try {
+                    $parentDir = Split-Path -Path $BaselinePath -Parent
+                    if ($parentDir -and -not (Test-Path -Path $parentDir)) {
+                        New-Item -Path $parentDir -ItemType Directory -Force | Out-Null
+                    }
+                    $store | ConvertTo-Json -Depth 5 | Set-Content -Path $BaselinePath -Encoding UTF8
+                    $text += " - Baseline Log: $BaselinePath`r`n"
+                } catch {
+                    $text += " - Warning: Could not save DHCP baseline to ${BaselinePath}: $($_.Exception.Message)`r`n"
+                }
+            }
+        }
+    } catch {
+        $passed = $false
+        $color  = "Red"
+        $text  += " - Error inspecting DHCP server MAC: $($_.Exception.Message)`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^DHCP Server MAC Tracker Test:", "DHCP Server MAC Tracker Test (${elapsedSec}s):"
+
+    return [PSCustomObject]@{
+        Name       = "DHCP Server Tracker"
+        Group      = "Physical Link"
+        Passed     = $passed
+        Skipped    = $skipped
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            BaselinePath = $BaselinePath
+            Servers      = $results.ToArray()
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
 }
 
@@ -1507,6 +2130,154 @@ function Invoke-TraceRouteTest {
             Target  = $Target
             Reached = $reached
             Hops    = $hopRows.ToArray()
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
+# --- Source: src/Tests/Test-SiteTargets.ps1 ---
+# NetDiag v16.4 - Site-Specific Device & Service Check (Issue #8)
+# Reads CustomTargets from netdiag-site.json and tests ICMP ping + optional TCP port connectivity in parallel.
+
+function Invoke-SiteTargetsTest {
+    param(
+        [string]$ConfigPath = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    # Load site config (works both in module/GUI and standalone)
+    $siteCfg = $null
+    if (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+        $siteCfg = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
+    } else {
+        $candidatePaths = @()
+        if ($ConfigPath) { $candidatePaths += $ConfigPath }
+        $candidatePaths += @(
+            (Join-Path (Get-Location).Path "netdiag-site.json"),
+            (Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.json"),
+            (Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.json")
+        )
+        $found = $candidatePaths | Where-Object { $_ -and (Test-Path -Path $_) } | Select-Object -First 1
+        if ($found) {
+            try {
+                $raw = Get-Content -Path $found -Raw | ConvertFrom-Json
+                $siteCfg = [PSCustomObject]@{
+                    ConfigPath    = $found
+                    Exists        = $true
+                    SiteName      = if ($raw.SiteName) { $raw.SiteName } else { "Custom Site" }
+                    CustomTargets = if ($raw.CustomTargets) { @($raw.CustomTargets) } else { @() }
+                    LoadError     = $null
+                }
+            } catch {
+                $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site"; CustomTargets = @(); LoadError = $_.Exception.Message }
+            }
+        } else {
+            $siteCfg = [PSCustomObject]@{ ConfigPath = $candidatePaths[-1]; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
+        }
+    }
+
+    if ($siteCfg.LoadError) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Site Devices"
+            Group      = "GateWay"
+            Passed     = $false
+            Skipped    = $false
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $siteCfg
+            Lines      = @(@{ Text = "Site Devices Test: FAILED`r`n - Invalid JSON in $($siteCfg.ConfigPath): $($siteCfg.LoadError)"; Color = "Red" })
+        }
+    }
+
+    $targets = @($siteCfg.CustomTargets | Where-Object { $_.Host })
+    if ($targets.Count -eq 0) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Site Devices"
+            Group      = "GateWay"
+            Passed     = $false
+            Skipped    = $true
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $siteCfg
+            Lines      = @(@{
+                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Create or edit: $($siteCfg.ConfigPath) (Advanced -> Site Config -> Open / Create Site Config)"
+                Color = "Black"
+            })
+        }
+    }
+
+    $text = "Site Devices Test ($($siteCfg.SiteName)):`r`n"
+
+    # Parallel ICMP ping for all configured hosts
+    $hosts       = @($targets | ForEach-Object { $_.Host } | Select-Object -Unique)
+    $pingResults = @(Invoke-ParallelPing -Targets $hosts -Count 2 -TimeoutMs 1000 -CancelFlag $CancelFlag)
+    $pingLookup  = @{}
+    foreach ($pr in $pingResults) { $pingLookup[$pr.Target] = $pr }
+
+    # Parallel TCP connect for targets that also specify a Port > 0
+    $tcpTargets = @($targets | Where-Object { $_.Port -and [int]$_.Port -gt 0 } | ForEach-Object {
+        @{ Name = "$($_.Name)"; Host = "$($_.Host)"; Port = [int]$_.Port }
+    })
+    $tcpLookup = @{}
+    if ($tcpTargets.Count -gt 0) {
+        $tcpResults = @(Invoke-ParallelTcpConnect -Targets $tcpTargets -TimeoutMs 2500 -CancelFlag $CancelFlag)
+        foreach ($tr in $tcpResults) {
+            $tcpLookup["$($tr.Host):$($tr.Port)"] = $tr
+        }
+    }
+
+    $passCount = 0
+    $failCount = 0
+    $rows      = New-Object System.Collections.ArrayList
+
+    foreach ($t in $targets) {
+        $pr = $pingLookup[$t.Host]
+        $pingOk = ($null -ne $pr -and $pr.Success)
+        $hasPort = ($t.Port -and [int]$t.Port -gt 0)
+        $portOk  = $true
+        $portLabel = "-"
+
+        if ($hasPort) {
+            $tr = $tcpLookup["$($t.Host):$([int]$t.Port)"]
+            $portOk = ($null -ne $tr -and $tr.Connected)
+            $portLabel = if ($portOk) { "$($t.Port) OPEN ($($tr.RoundtripMs)ms)" } else { "$($t.Port) CLOSED" }
+        }
+
+        $targetOk = if ($hasPort) { ($pingOk -or $portOk) -and $portOk } else { $pingOk }
+        if ($targetOk) { $passCount++ } else { $failCount++ }
+
+        [void]$rows.Add([PSCustomObject]@{
+            Device = if ($t.Name) { $t.Name } else { $t.Host }
+            Host   = $t.Host
+            Ping   = if ($pingOk) { "PASS ($($pr.RoundtripTime)ms)" } else { "FAIL" }
+            Port   = $portLabel
+            Result = if ($targetOk) { "PASSED" } else { "FAILED" }
+        })
+    }
+
+    $table = ($rows | Format-Table Device, Host, Ping, Port, Result -AutoSize | Out-String -Width 120).Trim()
+    $text += "$table`r`n"
+    $text += "Config: $($siteCfg.ConfigPath) ($passCount of $($targets.Count) reachable)`r`n"
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^Site Devices Test", "Site Devices Test (${elapsedSec}s) -"
+
+    $passed = ($failCount -eq 0 -and $passCount -gt 0)
+    $color  = if ($passed) { "Green" } elseif ($passCount -gt 0) { "DarkOrange" } else { "Red" }
+
+    return [PSCustomObject]@{
+        Name       = "Site Devices"
+        Group      = "GateWay"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            SiteName   = $siteCfg.SiteName
+            ConfigPath = $siteCfg.ConfigPath
+            Targets    = $rows.ToArray()
         }
         Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
@@ -2083,7 +2854,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/16.3"
+            $req.UserAgent = "NetDiag/16.4"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -2427,6 +3198,126 @@ function Invoke-CloudServicesTest {
     }
 }
 
+# --- Source: src/Tests/Test-ExternalPortScan.ps1 ---
+# NetDiag v16.4 - Multi-Threaded External Port Scanner (Issue #5)
+# Scans common or custom TCP ports in parallel against the detected WAN IP or a specified host.
+
+function Invoke-ExternalPortScanTest {
+    param(
+        [string]$Target = $null,
+        [int[]]$Ports = @(),
+        [int]$TimeoutMs = 2000,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    if (-not $Ports -or $Ports.Count -eq 0) {
+        if (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+            $siteCfg = Get-NetDiagSiteConfig
+            if ($siteCfg -and $siteCfg.ExternalScanPorts -and $siteCfg.ExternalScanPorts.Count -gt 0) {
+                $Ports = @($siteCfg.ExternalScanPorts)
+            }
+        }
+    }
+    if (-not $Ports -or $Ports.Count -eq 0) {
+        $Ports = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
+    }
+
+    $serviceNames = @{
+        21   = "FTP"
+        22   = "SSH"
+        23   = "Telnet"
+        25   = "SMTP"
+        53   = "DNS"
+        80   = "HTTP"
+        110  = "POP3"
+        143  = "IMAP"
+        443  = "HTTPS"
+        445  = "SMB"
+        587  = "SMTP-Sub"
+        993  = "IMAPS"
+        995  = "POP3S"
+        1433 = "MSSQL"
+        3306 = "MySQL"
+        3389 = "RDP"
+        5900 = "VNC"
+        8080 = "HTTP-Alt"
+        8443 = "HTTPS-Alt"
+    }
+
+    # Auto-detect WAN IP via ipinfo.io when no target is specified
+    if ([string]::IsNullOrWhiteSpace($Target)) {
+        try {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        } catch { }
+        try {
+            $info   = Invoke-WebRequest -Uri "https://ipinfo.io/json" -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop | ConvertFrom-Json
+            $Target = $info.ip
+        } catch {
+            $sw.Stop()
+            return [PSCustomObject]@{
+                Name       = "External Port Scan"
+                Group      = "External"
+                Passed     = $false
+                Skipped    = $false
+                DurationMs = [int]$sw.ElapsedMilliseconds
+                Data       = $null
+                Lines      = @(@{ Text = "External Port Scan: FAILED`r`n - Could not determine WAN IP via ipinfo.io: $($_.Exception.Message)"; Color = "Red" })
+            }
+        }
+    }
+
+    $scanTargets = @($Ports | Select-Object -Unique | Sort-Object | ForEach-Object {
+        $p = [int]$_
+        $svc = if ($serviceNames.ContainsKey($p)) { $serviceNames[$p] } else { "TCP/$p" }
+        @{ Host = $Target; Port = $p; Name = $svc }
+    })
+
+    $tcpResults = @(Invoke-ParallelTcpConnect -Targets $scanTargets -TimeoutMs $TimeoutMs -CancelFlag $CancelFlag)
+
+    $openPorts = New-Object System.Collections.ArrayList
+    $rows      = New-Object System.Collections.ArrayList
+    foreach ($tr in $tcpResults) {
+        if ($tr.Connected) { [void]$openPorts.Add("$($tr.Port) ($($tr.Name))") }
+        [void]$rows.Add([PSCustomObject]@{
+            Port        = $tr.Port
+            Service     = $tr.Name
+            State       = if ($tr.Connected) { "OPEN" } else { "Closed/Filtered" }
+            "Time (ms)" = if ($tr.Connected) { $tr.RoundtripMs } else { "-" }
+        })
+    }
+
+    $table = ($rows | Format-Table Port, Service, State, "Time (ms)" -AutoSize | Out-String -Width 120).Trim()
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+
+    $text  = "External Port Scan (${elapsedSec}s) - Target: $Target ($($scanTargets.Count) ports):`r`n"
+    $text += "$table`r`n"
+    if ($openPorts.Count -gt 0) {
+        $text += "Open Ports Found ($($openPorts.Count)): $($openPorts -join ', ')`r`n"
+        $color = "DarkOrange"
+    } else {
+        $text += "No scanned ports responded as open (0 of $($scanTargets.Count) open).`r`n"
+        $color = "Green"
+    }
+
+    return [PSCustomObject]@{
+        Name       = "External Port Scan"
+        Group      = "External"
+        Passed     = $true
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            Target    = $Target
+            OpenCount = $openPorts.Count
+            OpenPorts = $openPorts.ToArray()
+            Ports     = $rows.ToArray()
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
 # --- Source: src/Tests/Get-IPConfig.ps1 ---
 # NetDiag v16.1 - IP Configuration Inspector (UI-free modular task)
 
@@ -2490,7 +3381,13 @@ $script:TestRegistry      = @(Get-NetDiagTestRegistry)
 $script:SharedFunctionNames = @(
     "Invoke-ParallelPing",
     "Invoke-ParallelDnsResolve",
-    "Invoke-ParallelTcpConnect"
+    "Invoke-ParallelTcpConnect",
+    "Get-NetDiagDataDirectory",
+    "Get-NetDiagSiteConfigPath",
+    "Get-NetDiagDefaultSiteConfig",
+    "Get-NetDiagSiteConfig",
+    "Get-StaticNetworkAdapters",
+    "Invoke-DHCPRenewConsistencyTest"
 ) + @($script:TestRegistry | ForEach-Object { $_.Command } | Select-Object -Unique)
 
 function Initialize-RunspacePool {
@@ -3023,8 +3920,9 @@ function Start-PhysicalLinkRun {
         -RunTitle "Physical Link & DHCP Tests" `
         -HeaderText "=== Running Physical Link & DHCP Tests (Parallel) ===" `
         -Phase1Tasks @(
-            @{ Name = "Physical Link";    Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
-            @{ Name = "DHCP & IP Health"; Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" }
+            @{ Name = "Physical Link";       Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
+            @{ Name = "DHCP & IP Health";    Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" },
+            @{ Name = "DHCP Server Tracker"; Group = "Physical Link"; Command = "Invoke-DHCPServerTrackerTest" }
         )
 }
 
@@ -3043,8 +3941,8 @@ function Start-GateWayRun {
     Start-DiagnosticRun `
         -RunTitle "Gateway & Routing Tests" `
         -HeaderText "=== Running Gateway & Routing Tests (Parallel) ===" `
-        -TotalTaskCount 5 `
-        -QueuedCommands @("Invoke-LocalGatewayPingTest", "Invoke-ISPGatewayPingTest", "Invoke-LatencyJitterTest", "Invoke-TraceRouteTest") `
+        -TotalTaskCount 6 `
+        -QueuedCommands @("Invoke-LocalGatewayPingTest", "Invoke-ISPGatewayPingTest", "Invoke-LatencyJitterTest", "Invoke-TraceRouteTest", "Invoke-SiteTargetsTest") `
         -Phase1Tasks @(
             @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
         ) `
@@ -3056,7 +3954,8 @@ function Start-GateWayRun {
                 @{ Name = "Local Gateway Ping";   Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
                 @{ Name = "ISP Gateway Ping";     Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
                 @{ Name = "Latency & Jitter";     Group = "GateWay"; Command = "Invoke-LatencyJitterTest" },
-                @{ Name = "Traceroute (1.1.1.1)"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
+                @{ Name = "Traceroute (1.1.1.1)"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" },
+                @{ Name = "Site Devices";         Group = "GateWay"; Command = "Invoke-SiteTargetsTest" }
             )
         }
 }
@@ -3103,6 +4002,274 @@ function Start-AllTestsRun {
         }
 }
 
+<#-----------------------------------------Interactive Tool Dialogs (Issues #5, #7)----------------------------------------#>
+function Show-CustomPingForm {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text          = "Custom Ping & Connection Test"
+    $dlg.Size          = New-Object System.Drawing.Size(440, 230)
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox   = $false
+    $dlg.MinimizeBox   = $false
+    $dlg.StartPosition = "CenterParent"
+
+    $lblHost = New-Object System.Windows.Forms.Label
+    $lblHost.Text = "Target Host or IP:"
+    $lblHost.Location = New-Object System.Drawing.Point(15, 18)
+    $lblHost.AutoSize = $true
+    $dlg.Controls.Add($lblHost)
+
+    $txtHost = New-Object System.Windows.Forms.TextBox
+    $txtHost.Location = New-Object System.Drawing.Point(145, 15)
+    $txtHost.Size     = New-Object System.Drawing.Size(265, 22)
+    $txtHost.Text     = "1.1.1.1"
+    $dlg.Controls.Add($txtHost)
+
+    $lblCount = New-Object System.Windows.Forms.Label
+    $lblCount.Text = "Ping Count:"
+    $lblCount.Location = New-Object System.Drawing.Point(15, 52)
+    $lblCount.AutoSize = $true
+    $dlg.Controls.Add($lblCount)
+
+    $numCount = New-Object System.Windows.Forms.NumericUpDown
+    $numCount.Location = New-Object System.Drawing.Point(145, 49)
+    $numCount.Size     = New-Object System.Drawing.Size(75, 22)
+    $numCount.Minimum  = 1
+    $numCount.Maximum  = 50
+    $numCount.Value    = 4
+    $dlg.Controls.Add($numCount)
+
+    $lblPort = New-Object System.Windows.Forms.Label
+    $lblPort.Text = "Optional TCP Port:"
+    $lblPort.Location = New-Object System.Drawing.Point(15, 86)
+    $lblPort.AutoSize = $true
+    $dlg.Controls.Add($lblPort)
+
+    $txtPort = New-Object System.Windows.Forms.TextBox
+    $txtPort.Location = New-Object System.Drawing.Point(145, 83)
+    $txtPort.Size     = New-Object System.Drawing.Size(75, 22)
+    $dlg.Controls.Add($txtPort)
+
+    $chkTrace = New-Object System.Windows.Forms.CheckBox
+    $chkTrace.Text     = "Also run parallel traceroute to target"
+    $chkTrace.Location = New-Object System.Drawing.Point(145, 114)
+    $chkTrace.AutoSize = $true
+    $dlg.Controls.Add($chkTrace)
+
+    $btnRun = New-Object System.Windows.Forms.Button
+    $btnRun.Text         = "Run Test"
+    $btnRun.Location     = New-Object System.Drawing.Point(245, 150)
+    $btnRun.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnRun.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton    = $btnRun
+    $dlg.Controls.Add($btnRun)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text         = "Cancel"
+    $btnCancel.Location     = New-Object System.Drawing.Point(330, 150)
+    $btnCancel.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton       = $btnCancel
+    $dlg.Controls.Add($btnCancel)
+
+    if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) {
+        $dlg.Dispose()
+        return
+    }
+
+    $targetHost = $txtHost.Text.Trim()
+    $pingCount  = [int]$numCount.Value
+    $portText   = $txtPort.Text.Trim()
+    $doTrace    = [bool]$chkTrace.Checked
+    $dlg.Dispose()
+
+    if ([string]::IsNullOrWhiteSpace($targetHost)) {
+        [System.Windows.Forms.MessageBox]::Show("Please enter a hostname or IP address.", "Custom Ping Test")
+        return
+    }
+
+    $parsedPort = 0
+    if ($portText -and (-not [int]::TryParse($portText, [ref]$parsedPort) -or $parsedPort -lt 1 -or $parsedPort -gt 65535)) {
+        [System.Windows.Forms.MessageBox]::Show("Port must be a number between 1 and 65535.", "Custom Ping Test")
+        return
+    }
+
+    $tasks = New-Object System.Collections.ArrayList
+    [void]$tasks.Add(@{
+        Name       = "Custom Ping ($targetHost)"
+        Group      = "GateWay"
+        Command    = "Invoke-LatencyJitterTest"
+        Parameters = @{ WanTarget = $targetHost; Samples = $pingCount; IntervalMs = 150 }
+    })
+    if ($parsedPort -gt 0) {
+        [void]$tasks.Add(@{
+            Name       = "Custom Port ($targetHost`:$parsedPort)"
+            Group      = "External"
+            Command    = "Invoke-ExternalPortScanTest"
+            Parameters = @{ Target = $targetHost; Ports = @($parsedPort); TimeoutMs = 3000 }
+        })
+    }
+    if ($doTrace) {
+        [void]$tasks.Add(@{
+            Name       = "Traceroute ($targetHost)"
+            Group      = "GateWay"
+            Command    = "Invoke-TraceRouteTest"
+            Parameters = @{ Target = $targetHost }
+        })
+    }
+
+    Start-DiagnosticRun `
+        -RunTitle "Custom Test ($targetHost)" `
+        -HeaderText "=== Custom Connection Test: $targetHost ===" `
+        -Phase1Tasks $tasks.ToArray()
+}
+
+function Show-ExternalPortScanForm {
+    $siteCfg      = Get-NetDiagSiteConfig
+    $defaultPorts = ($siteCfg.ExternalScanPorts -join ", ")
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "External Port Scanner"
+    $dlg.Size            = New-Object System.Drawing.Size(460, 210)
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox     = $false
+    $dlg.MinimizeBox     = $false
+    $dlg.StartPosition   = "CenterParent"
+
+    $lblTarget = New-Object System.Windows.Forms.Label
+    $lblTarget.Text     = "Target Host/IP (blank = WAN IP):"
+    $lblTarget.Location = New-Object System.Drawing.Point(15, 18)
+    $lblTarget.AutoSize = $true
+    $dlg.Controls.Add($lblTarget)
+
+    $txtTarget = New-Object System.Windows.Forms.TextBox
+    $txtTarget.Location = New-Object System.Drawing.Point(15, 38)
+    $txtTarget.Size     = New-Object System.Drawing.Size(415, 22)
+    $dlg.Controls.Add($txtTarget)
+
+    $lblPorts = New-Object System.Windows.Forms.Label
+    $lblPorts.Text     = "TCP Ports (comma-separated):"
+    $lblPorts.Location = New-Object System.Drawing.Point(15, 70)
+    $lblPorts.AutoSize = $true
+    $dlg.Controls.Add($lblPorts)
+
+    $txtPorts = New-Object System.Windows.Forms.TextBox
+    $txtPorts.Location = New-Object System.Drawing.Point(15, 90)
+    $txtPorts.Size     = New-Object System.Drawing.Size(415, 22)
+    $txtPorts.Text     = $defaultPorts
+    $dlg.Controls.Add($txtPorts)
+
+    $btnScan = New-Object System.Windows.Forms.Button
+    $btnScan.Text         = "Scan Ports"
+    $btnScan.Location     = New-Object System.Drawing.Point(255, 130)
+    $btnScan.Size         = New-Object System.Drawing.Size(85, 28)
+    $btnScan.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton     = $btnScan
+    $dlg.Controls.Add($btnScan)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text         = "Cancel"
+    $btnCancel.Location     = New-Object System.Drawing.Point(345, 130)
+    $btnCancel.Size         = New-Object System.Drawing.Size(85, 28)
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton       = $btnCancel
+    $dlg.Controls.Add($btnCancel)
+
+    if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) {
+        $dlg.Dispose()
+        return
+    }
+
+    $scanHost  = $txtTarget.Text.Trim()
+    $portsRaw  = $txtPorts.Text.Trim()
+    $dlg.Dispose()
+
+    $portList = New-Object System.Collections.ArrayList
+    foreach ($tok in ($portsRaw -split '[,\s]+')) {
+        $p = 0
+        if ([int]::TryParse($tok.Trim(), [ref]$p) -and $p -ge 1 -and $p -le 65535) {
+            [void]$portList.Add($p)
+        }
+    }
+    if ($portList.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("Please enter at least one valid TCP port (1-65535).", "External Port Scanner")
+        return
+    }
+
+    $params = @{ Ports = @($portList) }
+    if (-not [string]::IsNullOrWhiteSpace($scanHost)) {
+        $params["Target"] = $scanHost
+    }
+
+    $label = if ($scanHost) { $scanHost } else { "Auto WAN IP" }
+    Start-DiagnosticRun `
+        -RunTitle "External Port Scan ($label)" `
+        -HeaderText "=== Running External Port Scan ($label) ===" `
+        -Phase1Tasks @(
+            @{ Name = "External Port Scan"; Group = "External"; Command = "Invoke-ExternalPortScanTest"; Parameters = $params }
+        )
+}
+
+<#-----------------------------------------Optional Outage Alert Monitor (Issue #14)----------------------------------------#>
+# Opt-in only (OFF by default) so it is never an annoyance. When enabled, monitors network availability
+# and displays a clickable system tray balloon notification when connectivity drops.
+$script:OutageMonitorEnabled = $false
+$script:LastNetworkAvailable = $true
+$script:TrayIcon             = $null
+$script:OutageTimer          = New-Object System.Windows.Forms.Timer
+$script:OutageTimer.Interval = 10000
+
+$script:OutageTimer.Add_Tick({
+    if (-not $script:OutageMonitorEnabled) { return }
+    try {
+        $isAvail = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+        if ($script:LastNetworkAvailable -and -not $isAvail) {
+            if ($script:TrayIcon) {
+                $script:TrayIcon.BalloonTipTitle = "NetDiag: Network Disconnected"
+                $script:TrayIcon.BalloonTipText  = "Network connectivity was lost. Click here to run NetDiag diagnostics."
+                $script:TrayIcon.BalloonTipIcon  = [System.Windows.Forms.ToolTipIcon]::Warning
+                $script:TrayIcon.ShowBalloonTip(8000)
+            }
+            Write-OutputBox "[$(Get-Date -Format 'HH:mm:ss')] Outage Monitor: Network connectivity lost." "DarkOrange"
+        }
+        $script:LastNetworkAvailable = $isAvail
+    } catch { }
+})
+
+function Set-OutageMonitorEnabled {
+    param([bool]$Enabled)
+    $script:OutageMonitorEnabled = $Enabled
+    if ($Enabled) {
+        try {
+            $script:LastNetworkAvailable = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+        } catch {
+            $script:LastNetworkAvailable = $true
+        }
+        if (-not $script:TrayIcon) {
+            $script:TrayIcon         = New-Object System.Windows.Forms.NotifyIcon
+            $script:TrayIcon.Icon    = [System.Drawing.SystemIcons]::Information
+            $script:TrayIcon.Text    = "NetDiag v$($script:NetDiagVersion) Outage Monitor"
+            $script:TrayIcon.Visible = $true
+            $script:TrayIcon.Add_BalloonTipClicked({
+                $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+                $form.Activate()
+                if (-not $script:RunState.IsRunning) {
+                    Start-AllTestsRun
+                }
+            })
+        } else {
+            $script:TrayIcon.Visible = $true
+        }
+        $script:OutageTimer.Start()
+        Write-OutputBox "Outage Alert Monitor enabled (checks connectivity every 10s; notifies on disconnect)." "Blue"
+    } else {
+        $script:OutageTimer.Stop()
+        if ($script:TrayIcon) {
+            $script:TrayIcon.Visible = $false
+        }
+        Write-OutputBox "Outage Alert Monitor disabled." "Blue"
+    }
+}
+
 <#-----------------------------------------Menu Bar----------------------------------------#>
 $menuStrip = New-Object System.Windows.Forms.MenuStrip
 $menuStrip.Dock = "Top"
@@ -3137,7 +4304,124 @@ foreach ($entry in $individualEntries) {
     [void]$script:RunControls.Add($testMenuItem)
 }
 
-# 1b. Flush DNS Cache
+# 1b. Network Tools submenu (Issues #5, #7)
+$networkToolsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$networkToolsMenu.Text = "Network Tools"
+
+$customPingItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$customPingItem.Text        = "Ping / Connection Test Form..."
+$customPingItem.ToolTipText = "Open a form to ping, port-test, or traceroute any custom host or IP."
+$customPingItem.Add_Click({ Show-CustomPingForm })
+[void]$script:RunControls.Add($customPingItem)
+
+$portScanItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$portScanItem.Text        = "External Port Scanner..."
+$portScanItem.ToolTipText = "Scan common or custom external TCP ports on your WAN IP or any target host."
+$portScanItem.Add_Click({ Show-ExternalPortScanForm })
+[void]$script:RunControls.Add($portScanItem)
+
+$networkToolsMenu.DropDownItems.Add($customPingItem) | Out-Null
+$networkToolsMenu.DropDownItems.Add($portScanItem)   | Out-Null
+
+# 1c. DHCP & IP Utilities submenu (Issues #1, #6)
+$dhcpUtilsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$dhcpUtilsMenu.Text = "DHCP && IP Utilities"
+
+$switchDhcpItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$switchDhcpItem.Text        = "Switch Static IP to DHCP..."
+$switchDhcpItem.ToolTipText = "Backs up ipconfig /all and switches selected static adapter(s) to DHCP (requires Admin)."
+$switchDhcpItem.Add_Click({
+    $staticAdapters = @(Get-StaticNetworkAdapters)
+    $targetAdapters = @()
+    $warningMsg     = ""
+
+    if ($staticAdapters.Count -gt 0) {
+        $targetAdapters = @($staticAdapters | ForEach-Object { $_.Name })
+        $detailLines    = ($staticAdapters | ForEach-Object { " - $($_.Name) [$($_.Status)]: $($_.IPAddresses -join ', ')" }) -join "`n"
+        $warningMsg     = "WARNING: The following adapter(s) currently have Static IP / DHCP disabled:`n`n$detailLines`n`nSwitching to DHCP will clear these static settings after backing up 'ipconfig /all' to C:\NetDiag-Backups\."
+    } else {
+        $upNames = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq "Up" } | ForEach-Object { $_.Name })
+        $targetAdapters = $upNames
+        $warningMsg = "No static IPv4 adapters were detected.`n`nDo you still want to reset active adapter(s) ($($upNames -join ', ')) IP & DNS settings to DHCP after backing up 'ipconfig /all'?"
+    }
+
+    $confirm = [System.Windows.Forms.MessageBox]::Show(
+        $warningMsg,
+        "Switch Static IP to DHCP",
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    )
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    Write-OutputBox "Switching adapter(s) to DHCP (backing up ipconfig /all first)..." "Blue"
+    $res = Invoke-SwitchStaticToDHCP -AdapterNames $targetAdapters
+    if ($res.Success) {
+        Write-OutputBox $res.Message "Green"
+        [System.Windows.Forms.MessageBox]::Show($res.Message, "Switched to DHCP", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+    } else {
+        Write-OutputBox "Switch to DHCP failed: $($res.Message)" "Red"
+        [System.Windows.Forms.MessageBox]::Show($res.Message, "Switch Static IP to DHCP", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    }
+})
+[void]$script:RunControls.Add($switchDhcpItem)
+
+$dhcpRenewItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$dhcpRenewItem.Text        = "DHCP Release/Renew Stability Check"
+$dhcpRenewItem.ToolTipText = "Releases and renews DHCP leases twice to verify consistent DHCP server, subnet mask, and gateway (skips static NICs)."
+$dhcpRenewItem.Add_Click({
+    $staticAdapters = @(Get-StaticNetworkAdapters)
+    $staticNote = if ($staticAdapters.Count -gt 0) {
+        "`n`nStatic IP adapter(s) detected and will NOT be cleared: $(($staticAdapters | ForEach-Object { $_.Name }) -join ', ')"
+    } else { "" }
+
+    $confirm = [System.Windows.Forms.MessageBox]::Show(
+        "This test will briefly release and renew DHCP leases twice on active DHCP adapters to detect rogue/inconsistent DHCP servers. Network connections will briefly interrupt.$staticNote`n`nContinue?",
+        "DHCP Release/Renew Stability Check",
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question
+    )
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    Start-DiagnosticRun `
+        -RunTitle "DHCP Renew Consistency" `
+        -Phase1Tasks @(@{ Name = "DHCP Renew Consistency"; Group = "Physical Link"; Command = "Invoke-DHCPRenewConsistencyTest" })
+})
+[void]$script:RunControls.Add($dhcpRenewItem)
+
+$dhcpUtilsMenu.DropDownItems.Add($switchDhcpItem) | Out-Null
+$dhcpUtilsMenu.DropDownItems.Add($dhcpRenewItem)  | Out-Null
+
+# 1d. Site Config submenu (Issue #8)
+$siteConfigMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$siteConfigMenu.Text = "Site Config"
+
+$openSiteCfgItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$openSiteCfgItem.Text        = "Open / Create Site Config (netdiag-site.json)"
+$openSiteCfgItem.ToolTipText = "Creates a starter netdiag-site.json if needed and opens it in Notepad to define site-specific devices."
+$openSiteCfgItem.Add_Click({
+    try {
+        $cfgPath = Initialize-NetDiagSiteConfigFile
+        Write-OutputBox "Site config file: $cfgPath" "Blue"
+        Start-Process -FilePath "notepad.exe" -ArgumentList "`"$cfgPath`""
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Could not open site config: $($_.Exception.Message)", "Site Config")
+    }
+})
+
+$runSiteTestsItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$runSiteTestsItem.Text        = "Run Site Devices Test"
+$runSiteTestsItem.ToolTipText = "Tests all custom devices/ports defined in netdiag-site.json."
+$runSiteTestsItem.Add_Click({
+    Start-DiagnosticRun `
+        -RunTitle "Site Devices" `
+        -Phase1Tasks @(@{ Name = "Site Devices"; Group = "GateWay"; Command = "Invoke-SiteTargetsTest" })
+})
+[void]$script:RunControls.Add($runSiteTestsItem)
+
+$siteConfigMenu.DropDownItems.Add($openSiteCfgItem)  | Out-Null
+$siteConfigMenu.DropDownItems.Add($runSiteTestsItem) | Out-Null
+
+# 1e. Flush DNS Cache
 $flushDnsItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $flushDnsItem.Text = "Flush DNS Cache"
 $flushDnsItem.Add_Click({
@@ -3145,7 +4429,7 @@ $flushDnsItem.Add_Click({
     Write-OutputBox "DNS Cache Flushed successfully." "Blue"
 })
 
-# 1c. IP Configuration
+# 1f. IP Configuration
 $ipConfigItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $ipConfigItem.Text = "IP Configuration"
 $ipConfigItem.Add_Click({
@@ -3155,7 +4439,7 @@ $ipConfigItem.Add_Click({
 })
 [void]$script:RunControls.Add($ipConfigItem)
 
-# 1d. Max Threads submenu
+# 1g. Max Threads submenu
 $threadsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $threadsMenu.Text = "Max Threads"
 $threadChoices = @((@(4, 8, 12, 16) + @($script:DefaultMaxThreads)) | Select-Object -Unique | Sort-Object)
@@ -3183,13 +4467,29 @@ foreach ($tc in $threadChoices) {
     $script:ThreadMenuItems += $item
 }
 
+# 1h. Optional Outage Alert Monitor toggle (Issue #14)
+$outageMonitorItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$outageMonitorItem.Text        = "Outage Alert Monitor (Notify on Disconnect)"
+$outageMonitorItem.ToolTipText = "Optional background monitor: shows a clickable notification if network connectivity drops."
+$outageMonitorItem.Checked     = $false
+$outageMonitorItem.Add_Click({
+    param($sender, $e)
+    $nextState = (-not $script:OutageMonitorEnabled)
+    $sender.Checked = $nextState
+    Set-OutageMonitorEnabled -Enabled $nextState
+})
+
 $advancedMenu.DropDownItems.Add($individualTestsMenu) | Out-Null
+$advancedMenu.DropDownItems.Add($networkToolsMenu)    | Out-Null
+$advancedMenu.DropDownItems.Add($dhcpUtilsMenu)       | Out-Null
+$advancedMenu.DropDownItems.Add($siteConfigMenu)      | Out-Null
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($flushDnsItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($ipConfigItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($threadsMenu)         | Out-Null
+$advancedMenu.DropDownItems.Add($outageMonitorItem)   | Out-Null
 
-# 1e. Conditional Install NetDiag menu item (ONLY displayed if NetDiag is NOT installed)
+# 1i. Conditional Install NetDiag menu item (ONLY displayed if NetDiag is NOT installed)
 $script:InstallSeparator = New-Object System.Windows.Forms.ToolStripSeparator
 $script:InstallMenuItem  = New-Object System.Windows.Forms.ToolStripMenuItem
 $script:InstallMenuItem.Text        = "Install NetDiag..."
@@ -3279,9 +4579,9 @@ $form.Controls.Add($menuStrip)
 
 <#-----------------------------------------Main Buttons----------------------------------------#>
 $tests = @(
-    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static IP/DNS overrides." },
+    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, DHCP server MAC drift, public IP on local NIC, and static overrides." },
     @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface DNS, local/AD DNS (with loopback & hosts checks), and public DNS/hijacking tests in parallel." },
-    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and parallel traceroute." },
+    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, parallel traceroute, and site devices." },
     @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, ports (80/443/53/M365), HTTP/captive portal/proxy/VPN, Path MTU, and 15 cloud services." }
 )
 
@@ -3303,7 +4603,7 @@ $runAllButton.Text = "Run All Tests"
 $runAllButton.TextAlign = "MiddleCenter"
 $runAllButton.Add_Click({ Start-AllTestsRun })
 $buttonPanel.Controls.Add($runAllButton)
-$toolTip.SetToolTip($runAllButton, "Runs all 14 diagnostic tests concurrently using multi-threading.")
+$toolTip.SetToolTip($runAllButton, "Runs all diagnostic tests concurrently using multi-threading.")
 [void]$script:RunControls.Add($runAllButton)
 
 # Cancel Tests button
@@ -3348,11 +4648,13 @@ $toolTip.SetToolTip($script:ToggleDrawerButton, "Opens or collapses the right-si
 # Pre-warm the RunspacePool on startup so the first button click executes immediately
 Initialize-RunspacePool -MaxThreads $script:MaxThreads
 
-# Cleanly stop background jobs, timer, and RunspacePool on window close
+# Cleanly stop background jobs, timers, tray icon, and RunspacePool on window close
 $form.Add_FormClosed({
     $wasRunning = $script:RunState.IsRunning
     try { Stop-DiagnosticRun } catch { }
     try { $script:UiTimer.Stop(); $script:UiTimer.Dispose() } catch { }
+    try { $script:OutageTimer.Stop(); $script:OutageTimer.Dispose() } catch { }
+    try { if ($script:TrayIcon) { $script:TrayIcon.Visible = $false; $script:TrayIcon.Dispose() } } catch { }
     Close-RunspacePool -Async:$wasRunning
 })
 
