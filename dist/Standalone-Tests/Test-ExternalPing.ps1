@@ -25,7 +25,7 @@ function Invoke-ParallelPing {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $resultsMap = @{}
@@ -112,7 +112,7 @@ function Invoke-ParallelPing {
     foreach ($t in $Targets) {
         [void]$ordered.Add($resultsMap[$t])
     }
-    return ,$ordered.ToArray()
+    return $ordered.ToArray()
 }
 
 # --- Test Implementation ---

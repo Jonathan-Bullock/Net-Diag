@@ -25,7 +25,7 @@ function Invoke-ParallelPing {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $resultsMap = @{}
@@ -112,7 +112,7 @@ function Invoke-ParallelPing {
     foreach ($t in $Targets) {
         [void]$ordered.Add($resultsMap[$t])
     }
-    return ,$ordered.ToArray()
+    return $ordered.ToArray()
 }
 
 # --- Test Implementation ---
@@ -130,12 +130,13 @@ function Invoke-DNSServersPerInterfaceTest {
     try {
         $interfaces = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.NetAdapter.Status -ne "Disconnected" })
 
-        # Collect all unique DNS servers across all connected interfaces and ping them simultaneously
+        # Collect all unique non-placeholder DNS servers across connected interfaces and ping them simultaneously
         $allServers = New-Object System.Collections.ArrayList
         foreach ($iface in $interfaces) {
             if ($iface.DNSServer -and $iface.DNSServer.ServerAddresses) {
                 foreach ($srv in $iface.DNSServer.ServerAddresses) {
-                    if (-not [string]::IsNullOrWhiteSpace($srv) -and -not $allServers.Contains($srv)) {
+                    $isWinPlaceholder = ($srv -match '^fec0:0:0:ffff::[123]$')
+                    if (-not [string]::IsNullOrWhiteSpace($srv) -and -not $isWinPlaceholder -and -not $allServers.Contains($srv)) {
                         [void]$allServers.Add($srv)
                     }
                 }
@@ -160,8 +161,20 @@ function Invoke-DNSServersPerInterfaceTest {
 
             $ifaceResults = New-Object System.Collections.ArrayList
             if ($dnsServers.Count -gt 0) {
-                $anyConfigured = $true
                 foreach ($server in $dnsServers) {
+                    if ($server -match '^fec0:0:0:ffff::[123]$') {
+                        [void]$ifaceResults.Add([PSCustomObject]@{
+                            Server        = $server
+                            IsLoopback    = $false
+                            IsPlaceholder = $true
+                            Success       = $false
+                            RoundtripTime = $null
+                        })
+                        $text += " - DNS Server ${server}: SKIPPED (Windows default IPv6 placeholder)`r`n"
+                        continue
+                    }
+
+                    $anyConfigured = $true
                     $pr = $pingLookup[$server]
                     $ok = ($null -ne $pr -and $pr.Success)
                     $isLoopback = ($server -eq "::1" -or $server -like "127.*")
@@ -169,6 +182,7 @@ function Invoke-DNSServersPerInterfaceTest {
                     [void]$ifaceResults.Add([PSCustomObject]@{
                         Server        = $server
                         IsLoopback    = $isLoopback
+                        IsPlaceholder = $false
                         Success       = $ok
                         RoundtripTime = if ($pr) { $pr.RoundtripTime } else { $null }
                     })

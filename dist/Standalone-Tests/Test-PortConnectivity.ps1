@@ -24,7 +24,7 @@ function Invoke-ParallelTcpConnect {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $overallSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -95,7 +95,7 @@ function Invoke-ParallelTcpConnect {
         })
     }
 
-    return ,$results.ToArray()
+    return $results.ToArray()
 }
 
 # --- Test Implementation ---

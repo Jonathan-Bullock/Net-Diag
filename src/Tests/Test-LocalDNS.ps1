@@ -47,6 +47,7 @@ function Invoke-LocalDNSTest {
                     Servers = $dnsServers
                 })
                 foreach ($dns in $dnsServers) {
+                    if ($dns -match '^fec0:0:0:ffff::[123]$') { continue }
                     $label = "$($interface.InterfaceAlias)|$dns"
                     [void]$dnsQueries.Add([PSCustomObject]@{
                         Label        = $label
@@ -73,16 +74,30 @@ function Invoke-LocalDNSTest {
         foreach ($ifaceEntry in $ifaceOrder) {
             $text += " - Interface $($ifaceEntry.Alias) DNS:`r`n"
             foreach ($dns in $ifaceEntry.Servers) {
+                if ($dns -match '^fec0:0:0:ffff::[123]$') {
+                    [void]$ifaceData.Add([PSCustomObject]@{
+                        Interface     = $ifaceEntry.Alias
+                        Server        = $dns
+                        IsLoopback    = $false
+                        IsPlaceholder = $true
+                        Success       = $false
+                        Error         = $null
+                    })
+                    $text += "   - DNS Server ${dns}: SKIPPED (Windows default IPv6 placeholder)`r`n"
+                    continue
+                }
+
                 $label = "$($ifaceEntry.Alias)|$dns"
                 $dr = $queryLookup[$label]
                 $ok = ($null -ne $dr -and $dr.Success)
                 $isLoopback = ($dns -eq "::1" -or $dns -like "127.*")
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface  = $ifaceEntry.Alias
-                    Server     = $dns
-                    IsLoopback = $isLoopback
-                    Success    = $ok
-                    Error      = if ($dr) { $dr.ErrorMessage } else { $null }
+                    Interface     = $ifaceEntry.Alias
+                    Server        = $dns
+                    IsLoopback    = $isLoopback
+                    IsPlaceholder = $false
+                    Success       = $ok
+                    Error         = if ($dr) { $dr.ErrorMessage } else { $null }
                 })
                 if ($isLoopback) {
                     $hasLoopbackWarning = $true

@@ -29,7 +29,7 @@ function Invoke-ParallelPing {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $resultsMap = @{}
@@ -116,7 +116,7 @@ function Invoke-ParallelPing {
     foreach ($t in $Targets) {
         [void]$ordered.Add($resultsMap[$t])
     }
-    return ,$ordered.ToArray()
+    return $ordered.ToArray()
 }
 
 function Invoke-ParallelDnsResolve {
@@ -127,7 +127,7 @@ function Invoke-ParallelDnsResolve {
     )
 
     if (-not $Queries -or $Queries.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $workerScript = {
@@ -178,7 +178,7 @@ function Invoke-ParallelDnsResolve {
 
     # Single query fast-path: avoid creating a sub-pool
     if ($Queries.Count -eq 1) {
-        return ,@(& $workerScript $Queries[0])
+        return @(& $workerScript $Queries[0])
     }
 
     $poolSize = [Math]::Min($MaxThreads, $Queries.Count)
@@ -260,7 +260,7 @@ function Invoke-ParallelDnsResolve {
                 try { $job.PowerShell.Dispose() } catch { }
             }
         }
-        return ,$results.ToArray()
+        return $results.ToArray()
     } finally {
         try { $localPool.Close() } catch { }
         try { $localPool.Dispose() } catch { }
@@ -275,7 +275,7 @@ function Invoke-ParallelTcpConnect {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $overallSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -346,7 +346,7 @@ function Invoke-ParallelTcpConnect {
         })
     }
 
-    return ,$results.ToArray()
+    return $results.ToArray()
 }
 
 # --- Source: src/Core/TestRegistry.ps1 ---
@@ -1527,12 +1527,13 @@ function Invoke-DNSServersPerInterfaceTest {
     try {
         $interfaces = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.NetAdapter.Status -ne "Disconnected" })
 
-        # Collect all unique DNS servers across all connected interfaces and ping them simultaneously
+        # Collect all unique non-placeholder DNS servers across connected interfaces and ping them simultaneously
         $allServers = New-Object System.Collections.ArrayList
         foreach ($iface in $interfaces) {
             if ($iface.DNSServer -and $iface.DNSServer.ServerAddresses) {
                 foreach ($srv in $iface.DNSServer.ServerAddresses) {
-                    if (-not [string]::IsNullOrWhiteSpace($srv) -and -not $allServers.Contains($srv)) {
+                    $isWinPlaceholder = ($srv -match '^fec0:0:0:ffff::[123]$')
+                    if (-not [string]::IsNullOrWhiteSpace($srv) -and -not $isWinPlaceholder -and -not $allServers.Contains($srv)) {
                         [void]$allServers.Add($srv)
                     }
                 }
@@ -1557,8 +1558,20 @@ function Invoke-DNSServersPerInterfaceTest {
 
             $ifaceResults = New-Object System.Collections.ArrayList
             if ($dnsServers.Count -gt 0) {
-                $anyConfigured = $true
                 foreach ($server in $dnsServers) {
+                    if ($server -match '^fec0:0:0:ffff::[123]$') {
+                        [void]$ifaceResults.Add([PSCustomObject]@{
+                            Server        = $server
+                            IsLoopback    = $false
+                            IsPlaceholder = $true
+                            Success       = $false
+                            RoundtripTime = $null
+                        })
+                        $text += " - DNS Server ${server}: SKIPPED (Windows default IPv6 placeholder)`r`n"
+                        continue
+                    }
+
+                    $anyConfigured = $true
                     $pr = $pingLookup[$server]
                     $ok = ($null -ne $pr -and $pr.Success)
                     $isLoopback = ($server -eq "::1" -or $server -like "127.*")
@@ -1566,6 +1579,7 @@ function Invoke-DNSServersPerInterfaceTest {
                     [void]$ifaceResults.Add([PSCustomObject]@{
                         Server        = $server
                         IsLoopback    = $isLoopback
+                        IsPlaceholder = $false
                         Success       = $ok
                         RoundtripTime = if ($pr) { $pr.RoundtripTime } else { $null }
                     })
@@ -1659,6 +1673,7 @@ function Invoke-LocalDNSTest {
                     Servers = $dnsServers
                 })
                 foreach ($dns in $dnsServers) {
+                    if ($dns -match '^fec0:0:0:ffff::[123]$') { continue }
                     $label = "$($interface.InterfaceAlias)|$dns"
                     [void]$dnsQueries.Add([PSCustomObject]@{
                         Label        = $label
@@ -1685,16 +1700,30 @@ function Invoke-LocalDNSTest {
         foreach ($ifaceEntry in $ifaceOrder) {
             $text += " - Interface $($ifaceEntry.Alias) DNS:`r`n"
             foreach ($dns in $ifaceEntry.Servers) {
+                if ($dns -match '^fec0:0:0:ffff::[123]$') {
+                    [void]$ifaceData.Add([PSCustomObject]@{
+                        Interface     = $ifaceEntry.Alias
+                        Server        = $dns
+                        IsLoopback    = $false
+                        IsPlaceholder = $true
+                        Success       = $false
+                        Error         = $null
+                    })
+                    $text += "   - DNS Server ${dns}: SKIPPED (Windows default IPv6 placeholder)`r`n"
+                    continue
+                }
+
                 $label = "$($ifaceEntry.Alias)|$dns"
                 $dr = $queryLookup[$label]
                 $ok = ($null -ne $dr -and $dr.Success)
                 $isLoopback = ($dns -eq "::1" -or $dns -like "127.*")
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface  = $ifaceEntry.Alias
-                    Server     = $dns
-                    IsLoopback = $isLoopback
-                    Success    = $ok
-                    Error      = if ($dr) { $dr.ErrorMessage } else { $null }
+                    Interface     = $ifaceEntry.Alias
+                    Server        = $dns
+                    IsLoopback    = $isLoopback
+                    IsPlaceholder = $false
+                    Success       = $ok
+                    Error         = if ($dr) { $dr.ErrorMessage } else { $null }
                 })
                 if ($isLoopback) {
                     $hasLoopbackWarning = $true
@@ -2360,7 +2389,8 @@ function Invoke-CloudServicesTest {
     }
 
     $total       = $successCount + $failureCount
-    $failureRate = if ($total -gt 0) { [Math]::Round(($failureCount / $total) * 100, 2) } else { 100 }
+    $successRate = if ($total -gt 0) { [Math]::Round(($successCount / $total) * 100, 1) } else { 0 }
+    $failureRate = if ($total -gt 0) { [Math]::Round(($failureCount / $total) * 100, 1) } else { 100 }
     $tableOutput = ($rows | Format-Table ServerName, Status, Address, "Time (ms)" -AutoSize | Out-String -Width 120).Trim()
 
     $sw.Stop()
@@ -2369,15 +2399,15 @@ function Invoke-CloudServicesTest {
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add(@{ Text = "Cloud Services Test (${elapsedSec}s):`r`n$tableOutput"; Color = "Black" })
 
-    if ($failureRate -gt 50) {
-        [void]$lines.Add(@{ Text = "High Failure Rate: $failureCount of $total failed"; Color = "Red" })
-        $passed = $false
-    } elseif ($failureRate -gt 2) {
-        [void]$lines.Add(@{ Text = "Moderate Failure Rate: $failureCount of $total failed"; Color = "DarkOrange" })
+    if ($successRate -gt 90) {
+        [void]$lines.Add(@{ Text = "Great Success Rate: $successCount of $total reachable ($successRate%)"; Color = "Green" })
+        $passed = $true
+    } elseif ($successRate -ge 75) {
+        [void]$lines.Add(@{ Text = "Acceptable Success Rate: $successCount of $total reachable ($successRate%)"; Color = "DarkOrange" })
         $passed = $true
     } else {
-        [void]$lines.Add(@{ Text = "Normal Failure Rate ($failureCount of $total failed)"; Color = "Green" })
-        $passed = $true
+        [void]$lines.Add(@{ Text = "Low Success Rate (Concern): $successCount of $total reachable ($successRate%)"; Color = "Red" })
+        $passed = $false
     }
 
     return [PSCustomObject]@{
@@ -2389,6 +2419,7 @@ function Invoke-CloudServicesTest {
         Data       = [PSCustomObject]@{
             SuccessCount = $successCount
             FailureCount = $failureCount
+            SuccessRate  = $successRate
             FailureRate  = $failureRate
             Endpoints    = $rows.ToArray()
         }

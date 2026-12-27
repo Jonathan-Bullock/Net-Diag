@@ -10,7 +10,7 @@ function Invoke-ParallelPing {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $resultsMap = @{}
@@ -97,7 +97,7 @@ function Invoke-ParallelPing {
     foreach ($t in $Targets) {
         [void]$ordered.Add($resultsMap[$t])
     }
-    return ,$ordered.ToArray()
+    return $ordered.ToArray()
 }
 
 function Invoke-ParallelDnsResolve {
@@ -108,7 +108,7 @@ function Invoke-ParallelDnsResolve {
     )
 
     if (-not $Queries -or $Queries.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $workerScript = {
@@ -159,7 +159,7 @@ function Invoke-ParallelDnsResolve {
 
     # Single query fast-path: avoid creating a sub-pool
     if ($Queries.Count -eq 1) {
-        return ,@(& $workerScript $Queries[0])
+        return @(& $workerScript $Queries[0])
     }
 
     $poolSize = [Math]::Min($MaxThreads, $Queries.Count)
@@ -241,7 +241,7 @@ function Invoke-ParallelDnsResolve {
                 try { $job.PowerShell.Dispose() } catch { }
             }
         }
-        return ,$results.ToArray()
+        return $results.ToArray()
     } finally {
         try { $localPool.Close() } catch { }
         try { $localPool.Dispose() } catch { }
@@ -256,7 +256,7 @@ function Invoke-ParallelTcpConnect {
     )
 
     if (-not $Targets -or $Targets.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $overallSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -327,5 +327,5 @@ function Invoke-ParallelTcpConnect {
         })
     }
 
-    return ,$results.ToArray()
+    return $results.ToArray()
 }

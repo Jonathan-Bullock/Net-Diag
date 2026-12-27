@@ -24,7 +24,7 @@ function Invoke-ParallelDnsResolve {
     )
 
     if (-not $Queries -or $Queries.Count -eq 0) {
-        return ,@()
+        return @()
     }
 
     $workerScript = {
@@ -75,7 +75,7 @@ function Invoke-ParallelDnsResolve {
 
     # Single query fast-path: avoid creating a sub-pool
     if ($Queries.Count -eq 1) {
-        return ,@(& $workerScript $Queries[0])
+        return @(& $workerScript $Queries[0])
     }
 
     $poolSize = [Math]::Min($MaxThreads, $Queries.Count)
@@ -157,7 +157,7 @@ function Invoke-ParallelDnsResolve {
                 try { $job.PowerShell.Dispose() } catch { }
             }
         }
-        return ,$results.ToArray()
+        return $results.ToArray()
     } finally {
         try { $localPool.Close() } catch { }
         try { $localPool.Dispose() } catch { }
