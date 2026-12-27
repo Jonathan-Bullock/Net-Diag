@@ -8,8 +8,10 @@ function Invoke-PortConnectivityTest {
     $color       = "Red"
     $text        = "Port Connectivity Test:`r`n"
     $testTargets = @(
-        @{ Host = "google.com"; Port = 80;  Name = "HTTP"  },
-        @{ Host = "google.com"; Port = 443; Name = "HTTPS" }
+        @{ Host = "google.com";                Port = 80;  Name = "HTTP"            },
+        @{ Host = "google.com";                Port = 443; Name = "HTTPS"           },
+        @{ Host = "1.1.1.1";                   Port = 53;  Name = "DNS-TCP"         },
+        @{ Host = "login.microsoftonline.com"; Port = 443; Name = "Microsoft 365"   }
     )
 
     $tcpResults = @(Invoke-ParallelTcpConnect -Targets $testTargets -TimeoutMs 3000 -CancelFlag $CancelFlag)

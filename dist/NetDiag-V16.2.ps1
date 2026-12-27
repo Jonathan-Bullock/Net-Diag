@@ -1,4 +1,4 @@
-# NetDiag v16.1 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v16.2 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # Run directly from src/ during development, or build a single-file release with Build-NetDiag.ps1.
 
@@ -7,7 +7,7 @@ try { Clear-Host } catch { }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 / .NET Framework for HTTPS calls (ipinfo.io / installer)
+# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 / .NET Framework for HTTPS calls
 try {
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 } catch { }
@@ -350,11 +350,11 @@ function Invoke-ParallelTcpConnect {
 }
 
 # --- Source: src/Core/TestRegistry.ps1 ---
-# NetDiag v16.1 - Central Test Registry
+# NetDiag v16.2 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
-# and the GUI's Advanced -> Individual Tests dropdown menu.
+# the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.1"
+$script:NetDiagVersion = "16.2"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -368,6 +368,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
+        },
+        [PSCustomObject]@{
+            Id                  = "DHCPAndIPHealth"
+            Name                = "DHCP & IP Health"
+            Group               = "Physical Link"
+            Command             = "Invoke-DHCPAndIPHealthTest"
+            File                = "Test-DHCPAndIPHealth.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
         },
         [PSCustomObject]@{
             Id                  = "LocalGatewayPing"
@@ -392,6 +403,28 @@ function Get-NetDiagTestRegistry {
             Description         = "Looks up public WAN IP/ISP via ipinfo.io and pings the WAN IP."
         },
         [PSCustomObject]@{
+            Id                  = "LatencyJitter"
+            Name                = "Latency & Jitter"
+            Group               = "GateWay"
+            Command             = "Invoke-LatencyJitterTest"
+            File                = "Test-LatencyJitter.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Sends a 10-packet burst simultaneously to Local Gateway and 1.1.1.1 to isolate LAN vs WAN packet loss and jitter."
+        },
+        [PSCustomObject]@{
+            Id                  = "TraceRoute"
+            Name                = "Traceroute (1.1.1.1)"
+            Group               = "GateWay"
+            Command             = "Invoke-TraceRouteTest"
+            File                = "Test-TraceRoute.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Runs a fast parallel traceroute (TTL 1..20 simultaneously) with parallel reverse DNS."
+        },
+        [PSCustomObject]@{
             Id                  = "DNSServersPerInterface"
             Name                = "DNS Servers per Interface"
             Group               = "DNS"
@@ -400,7 +433,7 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelPing")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Pings all configured DNS servers across active network interfaces in parallel."
+            Description         = "Pings all configured DNS servers across active network interfaces in parallel and flags loopback DNS."
         },
         [PSCustomObject]@{
             Id                  = "LocalDNS"
@@ -411,7 +444,7 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelDnsResolve")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Tests localhost resolution, interface DNS servers, and Active Directory domain controllers."
+            Description         = "Tests localhost, interface DNS servers (with loopback warning), hosts file overrides, and Active Directory DCs."
         },
         [PSCustomObject]@{
             Id                  = "PublicDNS"
@@ -444,7 +477,29 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelTcpConnect")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Tests outbound TCP connectivity on HTTP (80) and HTTPS (443) in parallel."
+            Description         = "Tests outbound TCP connectivity on HTTP (80), HTTPS (443), DNS-TCP (53), and Microsoft 365 (443) in parallel."
+        },
+        [PSCustomObject]@{
+            Id                  = "HTTPAndCaptivePortal"
+            Name                = "HTTP & Captive Portal"
+            Group               = "External"
+            Command             = "Invoke-HTTPAndCaptivePortalTest"
+            File                = "Test-HTTPAndCaptivePortal.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Runs real HTTP/HTTPS GET requests to common websites, checks for captive portals/block pages, proxy settings, and active VPNs."
+        },
+        [PSCustomObject]@{
+            Id                  = "PathMTU"
+            Name                = "Path MTU"
+            Group               = "External"
+            Command             = "Invoke-PathMTUTest"
+            File                = "Test-PathMTU.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Probes DontFragment payloads (1500/1428/1378/1308 MTU) in parallel to detect VPN/PPPoE MTU black holes."
         },
         [PSCustomObject]@{
             Id                  = "CloudServices"
@@ -477,7 +532,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "16.1")
+    param([string]$Version = "16.2")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -496,7 +551,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "16.1")
+    param([string]$Version = "16.2")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -573,7 +628,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "16.1",
+        [string]$Version = "16.2",
         [string]$ScriptRoot = $null
     )
 
@@ -614,7 +669,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "16.1",
+        [string]$Version = "16.2",
         [string]$SourceExePath = $null
     )
 
@@ -803,6 +858,179 @@ function Invoke-PhysicalLinkTest {
     }
 }
 
+# --- Source: src/Tests/Test-DHCPAndIPHealth.ps1 ---
+# NetDiag v16.2 - DHCP & Local IP Health Test (UI-free modular test)
+# Addresses Issues #2 (Test DHCP / valid non-APIPA/loopback IP) and #15 (Detect Public IP on local interface),
+# plus Static IP/DNS override detection and recent DHCP Client event log errors.
+
+function Invoke-DHCPAndIPHealthTest {
+    param([hashtable]$CancelFlag = $null)
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lines = New-Object System.Collections.ArrayList
+    $hasError   = $false
+    $hasWarning = $false
+    $hasValidIP = $false
+
+    $ifaceData   = New-Object System.Collections.ArrayList
+    $dhcpErrors  = @()
+    $staticDns   = @()
+
+    function Test-IsPrivateOrSpecialIPv4 {
+        param([string]$IpString)
+        $ipObj = $null
+        if (-not [System.Net.IPAddress]::TryParse($IpString, [ref]$ipObj)) { return "Invalid" }
+        if ($ipObj.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return "NonIPv4" }
+        $b = $ipObj.GetAddressBytes()
+        if ($b[0] -eq 127) { return "Loopback" }
+        if ($b[0] -eq 169 -and $b[1] -eq 254) { return "APIPA" }
+        if ($b[0] -eq 10) { return "Private" }
+        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return "Private" }
+        if ($b[0] -eq 192 -and $b[1] -eq 168) { return "Private" }
+        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return "CGNAT" }
+        return "Public"
+    }
+
+    $text = "DHCP & IP Health Test:`r`n"
+
+    try {
+        $upAdapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+        if ($upAdapters.Count -eq 0) {
+            $text += " - No active (Up) network adapters found.`r`n"
+            $hasError = $true
+        } else {
+            # Detect statically configured DNS servers via netsh (matches legacy Check-Statics check)
+            try {
+                $netshDns = @(netsh interface ip show dnsservers 2>$null)
+                $currentIface = $null
+                foreach ($line in $netshDns) {
+                    if ($line -match 'Configuration for interface "([^"]+)"') {
+                        $currentIface = $matches[1]
+                    } elseif ($currentIface -and ($line -match 'Statically Configured DNS Servers:\s*(\S+)') -and ($matches[1] -ne "None")) {
+                        $staticDns += [PSCustomObject]@{ Interface = $currentIface; Server = $matches[1] }
+                    }
+                }
+            } catch { }
+
+            foreach ($adapter in $upAdapters) {
+                $ipv4Addrs = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+                $ipIface   = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+                $dhcpState = if ($ipIface) { $ipIface.Dhcp.ToString() } else { "Unknown" }
+
+                $text += " - Interface: $($adapter.Name) (DHCP: $dhcpState)`r`n"
+
+                if ($ipv4Addrs.Count -eq 0) {
+                    $text += "   - IPv4 Address: NONE ASSIGNED (FAILED)`r`n"
+                    $hasError = $true
+                }
+
+                $addrEntries = New-Object System.Collections.ArrayList
+                foreach ($addr in $ipv4Addrs) {
+                    $ip    = $addr.IPAddress
+                    $class = Test-IsPrivateOrSpecialIPv4 -IpString $ip
+                    $isStatic = ($addr.PrefixOrigin -eq "Manual" -or $addr.SuffixOrigin -eq "Manual")
+                    $originLabel = if ($isStatic) { "Static/Manual" } else { "$($addr.PrefixOrigin)" }
+
+                    $flag = "OK"
+                    if ($class -eq "APIPA") {
+                        $flag = "FAILED - APIPA (No DHCP Server response)"
+                        $hasError = $true
+                    } elseif ($class -eq "Loopback") {
+                        $flag = "FAILED - Loopback IP on active adapter"
+                        $hasError = $true
+                    } elseif ($class -eq "Public") {
+                        $flag = "WARNING - Public (non-private) IP assigned to local interface!"
+                        $hasWarning = $true
+                        $hasValidIP = $true
+                    } else {
+                        $hasValidIP = $true
+                        if ($isStatic) {
+                            $flag = "WARNING - Static IP configured"
+                            $hasWarning = $true
+                        }
+                    }
+
+                    $text += "   - IPv4: $ip/$($addr.PrefixLength) [$originLabel, $class] -> $flag`r`n"
+                    [void]$addrEntries.Add([PSCustomObject]@{
+                        IPAddress = $ip
+                        Prefix    = $addr.PrefixLength
+                        Origin    = $originLabel
+                        IPClass   = $class
+                        IsStatic  = $isStatic
+                        Status    = $flag
+                    })
+                }
+
+                $ifaceStaticDns = @($staticDns | Where-Object { $_.Interface -eq $adapter.Name })
+                if ($ifaceStaticDns.Count -gt 0) {
+                    $hasWarning = $true
+                    $srvList = ($ifaceStaticDns | ForEach-Object { $_.Server }) -join ", "
+                    $text += "   - DNS Mode: WARNING - Static DNS override detected ($srvList)`r`n"
+                } else {
+                    $text += "   - DNS Mode: DHCP / Automatic`r`n"
+                }
+
+                [void]$ifaceData.Add([PSCustomObject]@{
+                    Interface = $adapter.Name
+                    Dhcp      = $dhcpState
+                    Addresses = $addrEntries.ToArray()
+                    StaticDns = $ifaceStaticDns
+                })
+            }
+        }
+    } catch {
+        $text += " - Error inspecting IP/DHCP configuration: $($_.Exception.Message)`r`n"
+        $hasError = $true
+    }
+
+    # Check DHCP Client event log for critical/error events in the last 3 days
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{
+            ProviderName = 'Microsoft-Windows-Dhcp-Client'
+            Level        = 1, 2
+            StartTime    = (Get-Date).AddDays(-3)
+        } -ErrorAction SilentlyContinue | Select-Object -First 3)
+
+        if ($events.Count -gt 0) {
+            $hasWarning = $true
+            $dhcpErrors = @($events | ForEach-Object {
+                [PSCustomObject]@{ TimeCreated = $_.TimeCreated.ToString("yyyy-MM-dd HH:mm"); Id = $_.Id; Message = ($_.Message -replace "\r?\n", " ") }
+            })
+            $text += " - DHCP Client Event Log (Last 3 days): WARNING ($($events.Count) error(s) found)`r`n"
+            foreach ($ev in $dhcpErrors) {
+                $shortMsg = if ($ev.Message.Length -gt 110) { $ev.Message.Substring(0, 107) + "..." } else { $ev.Message }
+                $text += "   - [$($ev.TimeCreated)] Event $($ev.Id): $shortMsg`r`n"
+            }
+        } else {
+            $text += " - DHCP Client Event Log (Last 3 days): Clean (0 errors)`r`n"
+        }
+    } catch {
+        $text += " - DHCP Client Event Log: Skipped ($($_.Exception.Message))`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^DHCP & IP Health Test:", "DHCP & IP Health Test (${elapsedSec}s):"
+
+    $passed = ($hasValidIP -and -not $hasError)
+    $color  = if (-not $passed) { "Red" } elseif ($hasWarning) { "DarkOrange" } else { "Green" }
+    [void]$lines.Add(@{ Text = $text.TrimEnd(); Color = $color })
+
+    return [PSCustomObject]@{
+        Name       = "DHCP & IP Health"
+        Group      = "Physical Link"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            Interfaces = $ifaceData.ToArray()
+            DhcpErrors = $dhcpErrors
+            HasWarning = $hasWarning
+        }
+        Lines      = $lines.ToArray()
+    }
+}
+
 # --- Source: src/Tests/Test-LocalGatewayPing.ps1 ---
 # NetDiag v16.1 - Local Gateway Ping Test (UI-free modular test)
 
@@ -952,6 +1180,338 @@ function Invoke-ISPGatewayPingTest {
     }
 }
 
+# --- Source: src/Tests/Test-LatencyJitter.ps1 ---
+# NetDiag v16.2 - Gateway vs WAN Latency & Jitter Burst Test (UI-free modular test)
+# Sends a burst of ICMP pings simultaneously to Local Gateway and 1.1.1.1 to isolate LAN vs WAN quality.
+
+function Invoke-LatencyJitterTest {
+    param(
+        [string]$WanTarget = "1.1.1.1",
+        [int]$Samples = 10,
+        [int]$IntervalMs = 75,
+        [int]$TimeoutMs = 1000,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $text = "Latency & Jitter Burst Test ($Samples samples):`r`n"
+
+    $gateway = $null
+    try {
+        $gateway = (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -First 1
+    } catch { }
+
+    $targets = New-Object System.Collections.ArrayList
+    if ($gateway) {
+        [void]$targets.Add([PSCustomObject]@{ Label = "Local Gateway ($gateway)"; Target = $gateway; Role = "LAN" })
+    }
+    [void]$targets.Add([PSCustomObject]@{ Label = "WAN ($WanTarget)"; Target = $WanTarget; Role = "WAN" })
+
+    $samplesMap = @{}
+    foreach ($t in $targets) {
+        $samplesMap[$t.Target] = New-Object System.Collections.ArrayList
+    }
+
+    for ($i = 1; $i -le $Samples; $i++) {
+        if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+        $pulseSw = [System.Diagnostics.Stopwatch]::StartNew()
+
+        $pulseJobs = New-Object System.Collections.ArrayList
+        foreach ($t in $targets) {
+            $ping = New-Object System.Net.NetworkInformation.Ping
+            try {
+                $task = $ping.SendPingAsync($t.Target, $TimeoutMs)
+                [void]$pulseJobs.Add([PSCustomObject]@{ Target = $t.Target; Ping = $ping; Task = $task })
+            } catch {
+                $ping.Dispose()
+                [void]$pulseJobs.Add([PSCustomObject]@{ Target = $t.Target; Ping = $null; Task = $null })
+            }
+        }
+
+        foreach ($pj in $pulseJobs) {
+            $rtt = $null
+            try {
+                if ($pj.Task) {
+                    $reply = $pj.Task.GetAwaiter().GetResult()
+                    if ($reply -and $reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                        $rtt = [double]$reply.RoundtripTime
+                    }
+                }
+            } catch {
+                $rtt = $null
+            } finally {
+                if ($pj.Ping) { try { $pj.Ping.Dispose() } catch { } }
+            }
+            [void]$samplesMap[$pj.Target].Add($rtt)
+        }
+
+        $pulseSw.Stop()
+        if ($i -lt $Samples -and -not ($CancelFlag -and $CancelFlag.Cancelled)) {
+            $sleepMs = [Math]::Max(0, $IntervalMs - [int]$pulseSw.ElapsedMilliseconds)
+            if ($sleepMs -gt 0) { Start-Sleep -Milliseconds $sleepMs }
+        }
+    }
+
+    $statsList = New-Object System.Collections.ArrayList
+    $lanStats  = $null
+    $wanStats  = $null
+
+    foreach ($t in $targets) {
+        $allVals  = @($samplesMap[$t.Target])
+        $sent     = $allVals.Count
+        $okVals   = @($allVals | Where-Object { $null -ne $_ })
+        $received = $okVals.Count
+        $lossPct  = if ($sent -gt 0) { [Math]::Round((($sent - $received) / $sent) * 100, 1) } else { 100 }
+
+        $minMs = $null; $avgMs = $null; $maxMs = $null; $jitterMs = $null
+        if ($received -gt 0) {
+            $m = $okVals | Measure-Object -Minimum -Maximum -Average
+            $minMs = [Math]::Round($m.Minimum, 1)
+            $avgMs = [Math]::Round($m.Average, 1)
+            $maxMs = [Math]::Round($m.Maximum, 1)
+            if ($received -gt 1) {
+                $deltaSum = 0.0
+                for ($j = 1; $j -lt $received; $j++) {
+                    $deltaSum += [Math]::Abs($okVals[$j] - $okVals[$j - 1])
+                }
+                $jitterMs = [Math]::Round($deltaSum / ($received - 1), 1)
+            } else {
+                $jitterMs = 0.0
+            }
+        }
+
+        $stat = [PSCustomObject]@{
+            Role       = $t.Role
+            Target     = $t.Label
+            Sent       = $sent
+            Received   = $received
+            "Loss (%)" = $lossPct
+            "Min (ms)" = if ($null -ne $minMs) { $minMs } else { "-" }
+            "Avg (ms)" = if ($null -ne $avgMs) { $avgMs } else { "-" }
+            "Max (ms)" = if ($null -ne $maxMs) { $maxMs } else { "-" }
+            "Jitter"   = if ($null -ne $jitterMs) { "$jitterMs ms" } else { "-" }
+            AvgNumeric    = $avgMs
+            JitterNumeric = $jitterMs
+            LossNumeric   = $lossPct
+        }
+        [void]$statsList.Add($stat)
+        if ($t.Role -eq "LAN") { $lanStats = $stat } else { $wanStats = $stat }
+    }
+
+    $table = ($statsList | Format-Table Target, "Loss (%)", "Min (ms)", "Avg (ms)", "Max (ms)", Jitter -AutoSize | Out-String -Width 120).Trim()
+    $text += "$table`r`n"
+
+    $lanBad = ($lanStats -and ($lanStats.LossNumeric -gt 0 -or ($null -ne $lanStats.JitterNumeric -and $lanStats.JitterNumeric -gt 15)))
+    $wanBad = ($wanStats -and ($wanStats.LossNumeric -gt 0 -or ($null -ne $wanStats.JitterNumeric -and $wanStats.JitterNumeric -gt 25)))
+    $wanDead = ($wanStats -and $wanStats.LossNumeric -ge 100)
+
+    $passed = $true
+    $color  = "Green"
+    if ($wanDead) {
+        $text  += "Diagnosis: WAN target unreachable (100% packet loss).`r`n"
+        $passed = $false
+        $color  = "Red"
+    } elseif ($lanBad) {
+        $text  += "Diagnosis: Local LAN/Wi-Fi packet loss or jitter detected (check Wi-Fi signal, cable, or switch).`r`n"
+        $passed = ($lanStats.LossNumeric -lt 50)
+        $color  = if ($passed) { "DarkOrange" } else { "Red" }
+    } elseif ($wanBad) {
+        $text  += "Diagnosis: Local LAN is clean, but ISP/WAN shows packet loss or high jitter.`r`n"
+        $passed = ($wanStats.LossNumeric -lt 50)
+        $color  = if ($passed) { "DarkOrange" } else { "Red" }
+    } else {
+        $text  += "Diagnosis: Healthy latency and jitter on both LAN and WAN.`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^Latency & Jitter Burst Test", "Latency & Jitter Burst Test (${elapsedSec}s) -"
+
+    return [PSCustomObject]@{
+        Name       = "Latency & Jitter"
+        Group      = "GateWay"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = $statsList.ToArray()
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
+# --- Source: src/Tests/Test-TraceRoute.ps1 ---
+# NetDiag v16.2 - Fast Parallel Traceroute Test (UI-free modular test)
+# Fires TTL 1..MaxHops ICMP probes concurrently and performs parallel reverse DNS on responding hops.
+
+function Invoke-TraceRouteTest {
+    param(
+        [string]$Target = "1.1.1.1",
+        [int]$MaxHops = 20,
+        [int]$TimeoutMs = 1500,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $text = "Parallel Traceroute Test ($Target, max $MaxHops hops):`r`n"
+    $reached = $false
+    $hopRows = New-Object System.Collections.ArrayList
+
+    try {
+        # Resolve target once so all TTL probes use the same destination IP
+        $destIp = $Target
+        try {
+            $addrs = [System.Net.Dns]::GetHostAddresses($Target) | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork }
+            if ($addrs) { $destIp = ($addrs | Select-Object -First 1).ToString() }
+        } catch { }
+
+        $buffer = New-Object byte[] 32
+        $probeJobs = New-Object System.Collections.ArrayList
+
+        # Launch TTL 1..MaxHops simultaneously
+        for ($ttl = 1; $ttl -le $MaxHops; $ttl++) {
+            if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+            $ping = New-Object System.Net.NetworkInformation.Ping
+            $opts = New-Object System.Net.NetworkInformation.PingOptions($ttl, $true)
+            $hopSw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $task = $ping.SendPingAsync($destIp, $TimeoutMs, $buffer, $opts)
+                [void]$probeJobs.Add([PSCustomObject]@{
+                    TTL       = $ttl
+                    Ping      = $ping
+                    Task      = $task
+                    Stopwatch = $hopSw
+                    Error     = $null
+                })
+            } catch {
+                $hopSw.Stop()
+                $ping.Dispose()
+                [void]$probeJobs.Add([PSCustomObject]@{
+                    TTL       = $ttl
+                    Ping      = $null
+                    Task      = $null
+                    Stopwatch = $hopSw
+                    Error     = $_.Exception.Message
+                })
+            }
+        }
+
+        $rawHops = New-Object System.Collections.ArrayList
+        $destHop = $MaxHops
+        foreach ($job in $probeJobs) {
+            $hopIp  = "*"
+            $status = "TimedOut"
+            $rtt    = $null
+            try {
+                if ($job.Task) {
+                    $reply = $job.Task.GetAwaiter().GetResult()
+                    $job.Stopwatch.Stop()
+                    if ($reply) {
+                        $status = $reply.Status.ToString()
+                        if ($reply.Address -and $reply.Address.ToString() -ne "0.0.0.0") {
+                            $hopIp = $reply.Address.ToString()
+                        }
+                        if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success -or
+                            $reply.Status -eq [System.Net.NetworkInformation.IPStatus]::TtlExpired) {
+                            $rtt = if ($reply.RoundtripTime -gt 0) { [int]$reply.RoundtripTime } else { [int]$job.Stopwatch.ElapsedMilliseconds }
+                        }
+                        if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success -and $job.TTL -lt $destHop) {
+                            $destHop = $job.TTL
+                            $reached = $true
+                        }
+                    }
+                }
+            } catch {
+                $job.Stopwatch.Stop()
+                $status = "Error"
+            } finally {
+                if ($job.Ping) { try { $job.Ping.Dispose() } catch { } }
+            }
+
+            [void]$rawHops.Add([PSCustomObject]@{
+                Hop    = $job.TTL
+                IP     = $hopIp
+                Status = $status
+                RTT    = $rtt
+            })
+        }
+
+        # Trim hops beyond destination (or trailing consecutive timeouts after last responder)
+        $trimmed = @($rawHops | Where-Object { $_.Hop -le $destHop })
+        if (-not $reached) {
+            $lastResponder = 0
+            foreach ($h in $trimmed) {
+                if ($h.IP -ne "*") { $lastResponder = $h.Hop }
+            }
+            $cutoff = [Math]::Min($MaxHops, $lastResponder + 2)
+            $trimmed = @($trimmed | Where-Object { $_.Hop -le $cutoff })
+        }
+
+        # Parallel reverse-DNS lookup for responding hop IPs (capped so rDNS never slows down trace)
+        $uniqueIps = @($trimmed | Where-Object { $_.IP -ne "*" } | ForEach-Object { $_.IP } | Select-Object -Unique)
+        $rdnsTasks = @{}
+        foreach ($ip in $uniqueIps) {
+            try { $rdnsTasks[$ip] = [System.Net.Dns]::GetHostEntryAsync($ip) } catch { }
+        }
+        $rdnsDeadline = [System.Diagnostics.Stopwatch]::StartNew()
+        $rdnsNames = @{}
+        foreach ($ip in $rdnsTasks.Keys) {
+            try {
+                $rem = [Math]::Max(0, 800 - [int]$rdnsDeadline.ElapsedMilliseconds)
+                if ($rdnsTasks[$ip].Wait($rem) -and -not $rdnsTasks[$ip].IsFaulted) {
+                    $hn = $rdnsTasks[$ip].Result.HostName
+                    if ($hn -and $hn -ne $ip) { $rdnsNames[$ip] = $hn }
+                }
+            } catch { }
+        }
+
+        foreach ($h in $trimmed) {
+            $hostLabel = if ($h.IP -eq "*") {
+                "*"
+            } elseif ($rdnsNames.ContainsKey($h.IP)) {
+                "$($rdnsNames[$h.IP]) [$($h.IP)]"
+            } else {
+                $h.IP
+            }
+            $rttLabel = if ($null -ne $h.RTT) { "$($h.RTT) ms" } else { "Request timed out" }
+            [void]$hopRows.Add([PSCustomObject]@{
+                Hop      = $h.Hop
+                "RTT"    = $rttLabel
+                Endpoint = $hostLabel
+            })
+        }
+
+        $table = ($hopRows | Format-Table Hop, RTT, Endpoint -AutoSize | Out-String -Width 120).Trim()
+        $text += "$table`r`n"
+        if ($reached) {
+            $text += "Destination $Target ($destIp) reached in $destHop hop(s).`r`n"
+        } else {
+            $text += "Destination $Target ($destIp) was NOT reached within $MaxHops hops.`r`n"
+        }
+    } catch {
+        $text += " - Traceroute error: $($_.Exception.Message)`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^Parallel Traceroute Test", "Parallel Traceroute Test (${elapsedSec}s) -"
+    $color = if ($reached) { "Green" } else { "Red" }
+
+    return [PSCustomObject]@{
+        Name       = "Traceroute ($Target)"
+        Group      = "GateWay"
+        Passed     = $reached
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            Target  = $Target
+            Reached = $reached
+            Hops    = $hopRows.ToArray()
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
 # --- Source: src/Tests/Test-DNSServersPerInterface.ps1 ---
 # NetDiag v16.1 - DNS Servers per Interface Test (UI-free modular test)
 
@@ -1001,17 +1561,20 @@ function Invoke-DNSServersPerInterfaceTest {
                 foreach ($server in $dnsServers) {
                     $pr = $pingLookup[$server]
                     $ok = ($null -ne $pr -and $pr.Success)
+                    $isLoopback = ($server -eq "::1" -or $server -like "127.*")
+                    $lbNote = if ($isLoopback) { " [WARNING: Loopback DNS]" } else { "" }
                     [void]$ifaceResults.Add([PSCustomObject]@{
                         Server        = $server
+                        IsLoopback    = $isLoopback
                         Success       = $ok
                         RoundtripTime = if ($pr) { $pr.RoundtripTime } else { $null }
                     })
                     if ($ok) {
-                        $text   += " - DNS Server ${server}: PASSED ($($pr.RoundtripTime) ms)`r`n"
+                        $text   += " - DNS Server ${server}${lbNote}: PASSED ($($pr.RoundtripTime) ms)`r`n"
                         $success = $true
-                        $color   = "Green"
+                        if ($color -ne "DarkOrange") { $color = if ($isLoopback) { "DarkOrange" } else { "Green" } }
                     } else {
-                        $text   += " - DNS Server ${server}: FAILED`r`n"
+                        $text   += " - DNS Server ${server}${lbNote}: FAILED`r`n"
                     }
                 }
             } else {
@@ -1118,19 +1681,26 @@ function Invoke-LocalDNSTest {
         }
 
         $ifaceData = New-Object System.Collections.ArrayList
+        $hasLoopbackWarning = $false
         foreach ($ifaceEntry in $ifaceOrder) {
             $text += " - Interface $($ifaceEntry.Alias) DNS:`r`n"
             foreach ($dns in $ifaceEntry.Servers) {
                 $label = "$($ifaceEntry.Alias)|$dns"
                 $dr = $queryLookup[$label]
                 $ok = ($null -ne $dr -and $dr.Success)
+                $isLoopback = ($dns -eq "::1" -or $dns -like "127.*")
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface = $ifaceEntry.Alias
-                    Server    = $dns
-                    Success   = $ok
-                    Error     = if ($dr) { $dr.ErrorMessage } else { $null }
+                    Interface  = $ifaceEntry.Alias
+                    Server     = $dns
+                    IsLoopback = $isLoopback
+                    Success    = $ok
+                    Error      = if ($dr) { $dr.ErrorMessage } else { $null }
                 })
-                if ($ok) {
+                if ($isLoopback) {
+                    $hasLoopbackWarning = $true
+                    $text += "   - WARNING: Loopback DNS Server ${dns} detected -> DNS Resolution: $ok`r`n"
+                    if ($ok) { $success = $true }
+                } elseif ($ok) {
                     $text   += "   - DNS Server ${dns}: PASSED`r`n"
                     $success = $true
                     $color   = "Green"
@@ -1141,11 +1711,32 @@ function Invoke-LocalDNSTest {
             }
         }
         $data.InterfaceDns = $ifaceData.ToArray()
+        if ($hasLoopbackWarning -and $success) { $color = "DarkOrange" }
     } catch {
         $text += " - Interface DNS enumeration failed: $($_.Exception.Message)`r`n"
     }
 
-    # 3. Test Active Directory domain if joined (with parallel DC pings)
+    # 3. Check Windows hosts file for custom overrides
+    try {
+        $hostsPath = Join-Path $env:WINDIR "System32\drivers\etc\hosts"
+        if (Test-Path -Path $hostsPath) {
+            $customHosts = @(Get-Content -Path $hostsPath -ErrorAction SilentlyContinue | Where-Object {
+                $trimmed = $_.Trim()
+                $trimmed.Length -gt 0 -and -not $trimmed.StartsWith("#") -and ($trimmed -notmatch '^(127\.0\.0\.1|::1)\s+localhost(\s|$)')
+            })
+            if ($customHosts.Count -gt 0) {
+                $text += " - Hosts File Overrides: WARNING ($($customHosts.Count) custom entry/entries found)`r`n"
+                foreach ($entryLine in ($customHosts | Select-Object -First 5)) {
+                    $text += "   - $($entryLine.Trim())`r`n"
+                }
+                if ($success) { $color = "DarkOrange" }
+            } else {
+                $text += " - Hosts File Overrides: None (clean)`r`n"
+            }
+        }
+    } catch { }
+
+    # 4. Test Active Directory domain if joined (with parallel DC pings)
     try {
         $cs = $null
         try {
@@ -1163,7 +1754,7 @@ function Invoke-LocalDNSTest {
             if ($domainControllers.Count -gt 0) {
                 $text   += "   - Domain DNS Resolution: PASSED`r`n"
                 $success = $true
-                $color   = "Green"
+                if ($color -ne "DarkOrange") { $color = "Green" }
 
                 $dcTargets = @($domainControllers | ForEach-Object { $_.NameTarget } | Select-Object -Unique)
                 $dcPings   = @(Invoke-ParallelPing -Targets $dcTargets -Count 2 -TimeoutMs 1000 -CancelFlag $CancelFlag)
@@ -1394,8 +1985,10 @@ function Invoke-PortConnectivityTest {
     $color       = "Red"
     $text        = "Port Connectivity Test:`r`n"
     $testTargets = @(
-        @{ Host = "google.com"; Port = 80;  Name = "HTTP"  },
-        @{ Host = "google.com"; Port = 443; Name = "HTTPS" }
+        @{ Host = "google.com";                Port = 80;  Name = "HTTP"            },
+        @{ Host = "google.com";                Port = 443; Name = "HTTPS"           },
+        @{ Host = "1.1.1.1";                   Port = 53;  Name = "DNS-TCP"         },
+        @{ Host = "login.microsoftonline.com"; Port = 443; Name = "Microsoft 365"   }
     )
 
     $tcpResults = @(Invoke-ParallelTcpConnect -Targets $testTargets -TimeoutMs 3000 -CancelFlag $CancelFlag)
@@ -1420,6 +2013,298 @@ function Invoke-PortConnectivityTest {
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = $tcpResults
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
+# --- Source: src/Tests/Test-HTTPAndCaptivePortal.ps1 ---
+# NetDiag v16.2 - HTTP Requests, Captive Portal, Proxy & VPN Test (UI-free modular test)
+# Addresses Issue #17 (real HTTP/HTTPS requests to detect modem routing, block pages, and captive portals).
+
+function Invoke-HTTPAndCaptivePortalTest {
+    param(
+        [int]$TimeoutMs = 5000,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $text = "HTTP Requests, Captive Portal & Proxy Test:`r`n"
+    $httpPassedCount = 0
+    $captiveDetected = $false
+    $hasWarning      = $false
+
+    try {
+        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    } catch { }
+
+    $endpoints = @(
+        [PSCustomObject]@{ Name = "Google HTTPS";     Url = "https://www.google.com";                       ExpectBody = $null;                    IsNcsi = $false },
+        [PSCustomObject]@{ Name = "Cloudflare HTTPS"; Url = "https://www.cloudflare.com";                   ExpectBody = $null;                    IsNcsi = $false },
+        [PSCustomObject]@{ Name = "Microsoft HTTPS";  Url = "https://www.microsoft.com";                    ExpectBody = $null;                    IsNcsi = $false },
+        [PSCustomObject]@{ Name = "Captive Portal";   Url = "http://www.msftconnecttest.com/connecttest.txt"; ExpectBody = "Microsoft Connect Test"; IsNcsi = $true  }
+    )
+
+    # Launch all HTTP/HTTPS requests concurrently via async .NET HttpWebRequest
+    $reqJobs = New-Object System.Collections.ArrayList
+    foreach ($ep in $endpoints) {
+        $reqSw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $req = [System.Net.HttpWebRequest]::Create($ep.Url)
+            $req.Method = "GET"
+            $req.Timeout = $TimeoutMs
+            $req.ReadWriteTimeout = $TimeoutMs
+            $req.AllowAutoRedirect = (-not $ep.IsNcsi)
+            $req.UserAgent = "NetDiag/16.2"
+            $task = $req.GetResponseAsync()
+            [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
+        } catch {
+            $reqSw.Stop()
+            [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $null; Task = $null; Stopwatch = $reqSw; StartError = $_.Exception.Message })
+        }
+    }
+
+    $httpResults = New-Object System.Collections.ArrayList
+    $overallSw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    foreach ($job in $reqJobs) {
+        $ep = $job.Endpoint
+        $statusCode = $null
+        $ok         = $false
+        $detail     = ""
+        $resp       = $null
+        try {
+            if ($job.Task) {
+                $rem = [Math]::Max(100, $TimeoutMs - [int]$overallSw.ElapsedMilliseconds)
+                if ($job.Task.Wait($rem)) {
+                    $resp = $job.Task.GetAwaiter().GetResult()
+                    $job.Stopwatch.Stop()
+                    $statusCode = [int]$resp.StatusCode
+                    if ($ep.IsNcsi) {
+                        $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                        $body   = ($reader.ReadToEnd()).Trim()
+                        $reader.Close()
+                        if ($statusCode -eq 200 -and $body -eq $ep.ExpectBody) {
+                            $ok     = $true
+                            $detail = "No captive portal detected (HTTP 200)"
+                        } else {
+                            $captiveDetected = $true
+                            $hasWarning      = $true
+                            $redir = if ($resp.Headers["Location"]) { " -> Redirect: $($resp.Headers['Location'])" } else { "" }
+                            $detail = "CAPTIVE PORTAL / INTERCEPTION DETECTED (HTTP $statusCode$redir)"
+                        }
+                    } else {
+                        if ($statusCode -ge 200 -and $statusCode -lt 400) {
+                            $ok = $true
+                            $httpPassedCount++
+                            $detail = "HTTP $statusCode ($($job.Stopwatch.ElapsedMilliseconds) ms)"
+                        } else {
+                            $detail = "HTTP $statusCode"
+                        }
+                    }
+                } else {
+                    try { $job.Request.Abort() } catch { }
+                    $job.Stopwatch.Stop()
+                    $detail = "Timed out (${TimeoutMs}ms)"
+                }
+            } else {
+                $detail = $job.StartError
+            }
+        } catch {
+            $job.Stopwatch.Stop()
+            $ex = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+            if ($ex -is [System.Net.WebException] -and $ex.Response) {
+                $statusCode = [int]$ex.Response.StatusCode
+                if ($ep.IsNcsi -and ($statusCode -ge 300 -and $statusCode -lt 400)) {
+                    $captiveDetected = $true
+                    $hasWarning      = $true
+                    $loc = $ex.Response.Headers["Location"]
+                    $detail = "CAPTIVE PORTAL REDIRECT (HTTP $statusCode -> $loc)"
+                } else {
+                    $detail = "HTTP $statusCode ($($ex.Message))"
+                }
+                try { $ex.Response.Close() } catch { }
+            } else {
+                $detail = $ex.Message
+            }
+        } finally {
+            if ($resp) { try { $resp.Close() } catch { } }
+        }
+
+        [void]$httpResults.Add([PSCustomObject]@{
+            Name       = $ep.Name
+            Url        = $ep.Url
+            StatusCode = $statusCode
+            Success    = $ok
+            DurationMs = [int]$job.Stopwatch.ElapsedMilliseconds
+            Detail     = $detail
+        })
+
+        $label = if ($ok) { "PASSED" } else { "FAILED" }
+        $text += " - $($ep.Name): $label - $detail`r`n"
+    }
+
+    # Check Windows System Proxy (WinINET & WinHTTP)
+    $proxyInfo = [PSCustomObject]@{ WinInetEnabled = $false; WinInetServer = $null; AutoConfigUrl = $null; WinHttpProxy = "Direct" }
+    try {
+        $inetKey = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
+        if ($inetKey) {
+            if ($inetKey.ProxyEnable -eq 1) {
+                $proxyInfo.WinInetEnabled = $true
+                $proxyInfo.WinInetServer  = $inetKey.ProxyServer
+                $hasWarning = $true
+            }
+            if ($inetKey.AutoConfigURL) {
+                $proxyInfo.AutoConfigUrl = $inetKey.AutoConfigURL
+                $hasWarning = $true
+            }
+        }
+        $winhttpOut = (netsh winhttp show proxy 2>$null) | Out-String
+        if ($winhttpOut -match "Proxy Server\(s\)\s*:\s*(.+)") {
+            $proxyInfo.WinHttpProxy = $matches[1].Trim()
+            $hasWarning = $true
+        }
+    } catch { }
+
+    if ($proxyInfo.WinInetEnabled -or $proxyInfo.AutoConfigUrl -or $proxyInfo.WinHttpProxy -ne "Direct") {
+        $text += " - Proxy Settings: ACTIVE (WinINET=$($proxyInfo.WinInetServer); PAC=$($proxyInfo.AutoConfigUrl); WinHTTP=$($proxyInfo.WinHttpProxy))`r`n"
+    } else {
+        $text += " - Proxy Settings: Direct (No system proxy enabled)`r`n"
+    }
+
+    # Detect active VPN adapters
+    $vpnAdapters = @()
+    try {
+        $vpnAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+            $_.Status -eq "Up" -and (
+                $_.InterfaceDescription -match "VPN|TAP|TUN|WireGuard|ZeroTier|OpenVPN|Cisco AnyConnect|Fortinet|GlobalProtect|SonicWall|Pulse|PANGP|Tailscale|Wintun" -or
+                $_.Name -match "VPN|WireGuard|Tailscale|ZeroTier"
+            )
+        } | ForEach-Object { "$($_.Name) ($($_.InterfaceDescription))" })
+    } catch { }
+
+    if ($vpnAdapters.Count -gt 0) {
+        $text += " - Active VPN Adapter(s): $($vpnAdapters -join '; ')`r`n"
+    } else {
+        $text += " - Active VPN Adapter(s): None detected`r`n"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^HTTP Requests, Captive Portal & Proxy Test:", "HTTP Requests, Captive Portal & Proxy Test (${elapsedSec}s):"
+
+    $passed = ($httpPassedCount -gt 0 -and -not $captiveDetected)
+    $color  = if (-not $passed) { "Red" } elseif ($hasWarning) { "DarkOrange" } else { "Green" }
+
+    return [PSCustomObject]@{
+        Name       = "HTTP & Captive Portal"
+        Group      = "External"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            Requests        = $httpResults.ToArray()
+            CaptiveDetected = $captiveDetected
+            Proxy           = $proxyInfo
+            VpnAdapters     = $vpnAdapters
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+    }
+}
+
+# --- Source: src/Tests/Test-PathMTU.ps1 ---
+# NetDiag v16.2 - Path MTU Discovery / Fragmentation Test (UI-free modular test)
+# Probes DontFragment ICMP payloads in parallel to detect VPN/PPPoE MTU black holes.
+
+function Invoke-PathMTUTest {
+    param(
+        [string]$Target = "1.1.1.1",
+        [int]$TimeoutMs = 1500,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $text = "Path MTU Test ($Target):`r`n"
+    $payloadSizes = @(1472, 1400, 1350, 1280) # +28 bytes IP/ICMP header = 1500, 1428, 1378, 1308 MTU
+
+    $jobs = New-Object System.Collections.ArrayList
+    foreach ($size in $payloadSizes) {
+        if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+        $ping = New-Object System.Net.NetworkInformation.Ping
+        $opts = New-Object System.Net.NetworkInformation.PingOptions(64, $true) # DontFragment = $true
+        $buf  = New-Object byte[] $size
+        try {
+            $task = $ping.SendPingAsync($Target, $TimeoutMs, $buf, $opts)
+            [void]$jobs.Add([PSCustomObject]@{ Payload = $size; Mtu = ($size + 28); Ping = $ping; Task = $task })
+        } catch {
+            $ping.Dispose()
+            [void]$jobs.Add([PSCustomObject]@{ Payload = $size; Mtu = ($size + 28); Ping = $null; Task = $null })
+        }
+    }
+
+    $results = New-Object System.Collections.ArrayList
+    $highestMtu = 0
+
+    foreach ($job in $jobs) {
+        $ok     = $false
+        $status = "Failed"
+        $rtt    = $null
+        try {
+            if ($job.Task) {
+                $reply = $job.Task.GetAwaiter().GetResult()
+                if ($reply) {
+                    $status = $reply.Status.ToString()
+                    if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                        $ok  = $true
+                        $rtt = [int]$reply.RoundtripTime
+                        if ($job.Mtu -gt $highestMtu) { $highestMtu = $job.Mtu }
+                    }
+                }
+            }
+        } catch {
+            $status = "Error"
+        } finally {
+            if ($job.Ping) { try { $job.Ping.Dispose() } catch { } }
+        }
+
+        [void]$results.Add([PSCustomObject]@{
+            MTU         = $job.Mtu
+            PayloadSize = $job.Payload
+            Passed      = $ok
+            Status      = $status
+            RoundtripMs = $rtt
+        })
+
+        $resLabel = if ($ok) { "PASSED ($rtt ms)" } else { "FAILED ($status)" }
+        $text += " - MTU $($job.Mtu) (payload $($job.Payload) bytes, DF): $resLabel`r`n"
+    }
+
+    $passed = ($highestMtu -gt 0)
+    $color  = if ($highestMtu -ge 1500) {
+        $text += " - Standard Ethernet MTU (1500) supported.`r`n"
+        "Green"
+    } elseif ($highestMtu -gt 0) {
+        $text += " - WARNING: Reduced Path MTU detected (max tested: $highestMtu; possible VPN/PPPoE overhead).`r`n"
+        "DarkOrange"
+    } else {
+        $text += " - FAILED: All DontFragment MTU probes failed (possible ICMP block or outage).`r`n"
+        "Red"
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^Path MTU Test", "Path MTU Test (${elapsedSec}s) -"
+
+    return [PSCustomObject]@{
+        Name       = "Path MTU"
+        Group      = "External"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            Target     = $Target
+            HighestMTU = $highestMtu
+            Probes     = $results.ToArray()
+        }
         Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
 }
@@ -1616,59 +2501,186 @@ function Close-RunspacePool {
 }
 
 <#-----------------------------------------UI Setup----------------------------------------#>
+$script:BaseFormWidth    = 620
+$script:DrawerWidth      = 320
+$script:DrawerOpen       = $false
+$script:UserClosedDrawer = $false
+
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
-$form.Size = New-Object System.Drawing.Size(620, 660)
-$form.MinimumSize = New-Object System.Drawing.Size(620, 660)
+$form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+$form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
 $form.StartPosition = "CenterScreen"
+
+# Main left panel (fills available space left of the collapsible status drawer)
+$mainPanel = New-Object System.Windows.Forms.Panel
+$mainPanel.Dock = "Fill"
+$mainPanel.Size = New-Object System.Drawing.Size(604, 600)
 
 # Output RichTextBox (color-coded)
 $outputBox = New-Object System.Windows.Forms.RichTextBox
-$outputBox.Location = New-Object System.Drawing.Point(10, 35)
-$outputBox.Size = New-Object System.Drawing.Size(580, 310)
+$outputBox.Location = New-Object System.Drawing.Point(10, 10)
+$outputBox.Size = New-Object System.Drawing.Size(584, 315)
 $outputBox.Multiline = $true
 $outputBox.ScrollBars = "Vertical"
 $outputBox.ReadOnly = $true
 $outputBox.Anchor = "Top,Left,Right,Bottom"
 $outputBox.Font = New-Object System.Drawing.Font("Consolas", 10)
-$form.Controls.Add($outputBox)
+$mainPanel.Controls.Add($outputBox)
 
 # Progress bar
 $progressBar = New-Object System.Windows.Forms.ProgressBar
-$progressBar.Location = New-Object System.Drawing.Point(10, 355)
-$progressBar.Size = New-Object System.Drawing.Size(580, 20)
+$progressBar.Location = New-Object System.Drawing.Point(10, 335)
+$progressBar.Size = New-Object System.Drawing.Size(584, 20)
 $progressBar.Minimum = 0
 $progressBar.Maximum = 100
 $progressBar.Value = 0
 $progressBar.Anchor = "Bottom, Left, Right"
-$form.Controls.Add($progressBar)
+$mainPanel.Controls.Add($progressBar)
 
 # Status label
 $statusLabel = New-Object System.Windows.Forms.Label
-$statusLabel.Location = New-Object System.Drawing.Point(10, 385)
-$statusLabel.Size = New-Object System.Drawing.Size(580, 20)
+$statusLabel.Location = New-Object System.Drawing.Point(10, 362)
+$statusLabel.Size = New-Object System.Drawing.Size(584, 20)
 $statusLabel.Text = "Status: Idle (Threads: $($script:MaxThreads))"
 $statusLabel.Anchor = "Bottom, Left, Right"
-$form.Controls.Add($statusLabel)
+$mainPanel.Controls.Add($statusLabel)
 
 # Dynamic button layout panel
 $buttonPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$buttonPanel.Location = New-Object System.Drawing.Point(10, 415)
-$buttonPanel.Size = New-Object System.Drawing.Size(580, 195)
+$buttonPanel.Location = New-Object System.Drawing.Point(10, 388)
+$buttonPanel.Size = New-Object System.Drawing.Size(584, 185)
 $buttonPanel.FlowDirection = "LeftToRight"
 $buttonPanel.WrapContents = $true
 $buttonPanel.Anchor = "Bottom, Left, Right"
 $buttonPanel.Padding = New-Object System.Windows.Forms.Padding(5)
 $buttonPanel.AutoScroll = $true
-$form.Controls.Add($buttonPanel)
+$mainPanel.Controls.Add($buttonPanel)
 
-# Credit label in the lower right corner
+# Credit label in the lower right corner of the main panel
 $creditLabel = New-Object System.Windows.Forms.Label
 $creditLabel.Text = "jo-labs.tech"
 $creditLabel.AutoSize = $true
-$creditLabel.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 100), ($form.ClientSize.Height - 20))
+$creditLabel.Location = New-Object System.Drawing.Point(515, 578)
 $creditLabel.Anchor = "Bottom,Right"
-$form.Controls.Add($creditLabel)
+$mainPanel.Controls.Add($creditLabel)
+
+<#-----------------------------------------Right-Side Pop-Out Live Status Drawer----------------------------------------#>
+$statusDrawerPanel = New-Object System.Windows.Forms.Panel
+$statusDrawerPanel.Dock        = "Right"
+$statusDrawerPanel.Width       = $script:DrawerWidth
+$statusDrawerPanel.Visible     = $false
+$statusDrawerPanel.BorderStyle = "FixedSingle"
+$statusDrawerPanel.Padding     = New-Object System.Windows.Forms.Padding(6)
+
+$drawerHeaderLabel = New-Object System.Windows.Forms.Label
+$drawerHeaderLabel.Text      = "Live Test Status (double-click to run)"
+$drawerHeaderLabel.Dock      = "Top"
+$drawerHeaderLabel.Height    = 24
+$drawerHeaderLabel.Font      = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$drawerHeaderLabel.TextAlign = "MiddleLeft"
+
+$statusListView = New-Object System.Windows.Forms.ListView
+$statusListView.Dock          = "Fill"
+$statusListView.View          = [System.Windows.Forms.View]::Details
+$statusListView.FullRowSelect = $true
+$statusListView.GridLines     = $true
+$statusListView.ShowGroups    = $true
+$statusListView.MultiSelect   = $false
+$statusListView.HideSelection = $false
+
+[void]$statusListView.Columns.Add("Test", 150)
+[void]$statusListView.Columns.Add("Status", 82)
+[void]$statusListView.Columns.Add("Time", 60)
+
+$script:StatusGroups   = @{}
+$script:StatusRowByKey = @{}
+foreach ($grpName in @("Physical Link", "GateWay", "DNS", "External")) {
+    $lvGroup = New-Object System.Windows.Forms.ListViewGroup($grpName, $grpName)
+    [void]$statusListView.Groups.Add($lvGroup)
+    $script:StatusGroups[$grpName] = $lvGroup
+}
+
+foreach ($entry in ($script:TestRegistry | Where-Object { $_.IncludeInIndividual })) {
+    $lvi = New-Object System.Windows.Forms.ListViewItem($entry.Name)
+    $lvi.UseItemStyleForSubItems = $false
+    [void]$lvi.SubItems.Add("Idle")
+    [void]$lvi.SubItems.Add("-")
+    $lvi.SubItems[1].ForeColor = [System.Drawing.Color]::DimGray
+    $lvi.SubItems[2].ForeColor = [System.Drawing.Color]::DimGray
+    $lvi.Tag = $entry
+    if ($script:StatusGroups.ContainsKey($entry.Group)) {
+        $lvi.Group = $script:StatusGroups[$entry.Group]
+    }
+    [void]$statusListView.Items.Add($lvi)
+    $script:StatusRowByKey[$entry.Command] = $lvi
+}
+
+$statusListView.Add_DoubleClick({
+    if ($script:RunState.IsRunning) { return }
+    if ($statusListView.SelectedItems.Count -gt 0) {
+        $entry = $statusListView.SelectedItems[0].Tag
+        if ($entry) {
+            Start-SingleTestRun -TestEntry $entry
+        }
+    }
+})
+
+$statusDrawerPanel.Controls.Add($statusListView)
+$statusDrawerPanel.Controls.Add($drawerHeaderLabel)
+
+function Set-StatusDrawerVisible {
+    param(
+        [bool]$Show,
+        [bool]$FromUser = $false
+    )
+    if ($FromUser) {
+        $script:UserClosedDrawer = (-not $Show)
+    }
+    if ($script:DrawerOpen -eq $Show) { return }
+
+    $script:DrawerOpen = $Show
+    if ($Show) {
+        $form.MinimumSize = New-Object System.Drawing.Size(($script:BaseFormWidth + $script:DrawerWidth), 660)
+        $form.Width       = $form.Width + $script:DrawerWidth
+        $statusDrawerPanel.Visible = $true
+    } else {
+        $statusDrawerPanel.Visible = $false
+        $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+        $form.Width       = [Math]::Max($script:BaseFormWidth, ($form.Width - $script:DrawerWidth))
+    }
+
+    if ($script:ToggleDrawerButton) {
+        $script:ToggleDrawerButton.Text = if ($Show) { "<< Status Panel" } else { "Status Panel >>" }
+    }
+    if ($script:ViewStatusMenuItem) {
+        $script:ViewStatusMenuItem.Checked = $Show
+    }
+}
+
+function Set-TestRowState {
+    param(
+        [string]$Command,
+        [string]$StateText,
+        [string]$TimeText = "-",
+        [System.Drawing.Color]$Color = [System.Drawing.Color]::Black
+    )
+    if (-not $script:StatusRowByKey.ContainsKey($Command)) { return }
+    $lvi = $script:StatusRowByKey[$Command]
+    $lvi.SubItems[1].Text      = $StateText
+    $lvi.SubItems[1].ForeColor = $Color
+    $lvi.SubItems[2].Text      = $TimeText
+    $lvi.SubItems[2].ForeColor = $Color
+}
+
+function Reset-StatusPanelRows {
+    param([string[]]$QueuedCommands = @())
+    foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+        if ($QueuedCommands -contains $cmdKey) {
+            Set-TestRowState -Command $cmdKey -StateText "Queued" -TimeText "-" -Color ([System.Drawing.Color]::SlateGray)
+        }
+    }
+}
 
 # ToolTip configuration
 $toolTip = New-Object System.Windows.Forms.ToolTip
@@ -1747,12 +2759,17 @@ function Start-TaskBatch {
         }
         [void]$ps.AddParameter("CancelFlag", $script:RunState.CancelFlag)
 
+        $jobSw  = [System.Diagnostics.Stopwatch]::StartNew()
         $handle = $ps.BeginInvoke()
+        Set-TestRowState -Command $def.Command -StateText "Running..." -TimeText "0.0s" -Color ([System.Drawing.Color]::RoyalBlue)
+
         [void]$jobs.Add([PSCustomObject]@{
             Name       = $def.Name
             Group      = $def.Group
+            Command    = $def.Command
             PowerShell = $ps
             Handle     = $handle
+            Stopwatch  = $jobSw
             Done       = $false
         })
     }
@@ -1764,6 +2781,7 @@ function Start-DiagnosticRun {
         [string]$RunTitle,
         [object[]]$Phase1Tasks,
         [scriptblock]$Phase2Builder = $null,
+        [string[]]$QueuedCommands = @(),
         [int]$TotalTaskCount = 0,
         [bool]$ShowSummaryDialog = $false,
         [string]$HeaderText = $null
@@ -1775,6 +2793,15 @@ function Start-DiagnosticRun {
         Initialize-RunspacePool -MaxThreads $script:MaxThreads
     }
 
+    # Auto-pop out the live status panel for multi-test runs unless user explicitly closed it
+    $effectiveTotal = if ($TotalTaskCount -gt 0) { $TotalTaskCount } else { $Phase1Tasks.Count }
+    if ($effectiveTotal -gt 1 -and -not $script:DrawerOpen -and -not $script:UserClosedDrawer) {
+        Set-StatusDrawerVisible -Show $true -FromUser $false
+    }
+
+    $allQueued = @($Phase1Tasks | ForEach-Object { $_.Command }) + @($QueuedCommands)
+    Reset-StatusPanelRows -QueuedCommands $allQueued
+
     if ($HeaderText) {
         Write-OutputBox $HeaderText "Black"
     }
@@ -1783,7 +2810,7 @@ function Start-DiagnosticRun {
     $script:RunState.RunTitle          = $RunTitle
     $script:RunState.Stopwatch         = [System.Diagnostics.Stopwatch]::StartNew()
     $script:RunState.Phase2Builder     = $Phase2Builder
-    $script:RunState.TotalTasks        = if ($TotalTaskCount -gt 0) { $TotalTaskCount } else { $Phase1Tasks.Count }
+    $script:RunState.TotalTasks        = $effectiveTotal
     $script:RunState.CompletedTasks    = 0
     $script:RunState.Results           = New-Object System.Collections.ArrayList
     $script:RunState.ShowSummaryDialog = $ShowSummaryDialog
@@ -1808,6 +2835,7 @@ function Stop-DiagnosticRun {
         foreach ($job in $script:RunState.ActiveJobs) {
             if (-not $job.Done) {
                 try { $job.PowerShell.BeginStop($null, $null) | Out-Null } catch { }
+                Set-TestRowState -Command $job.Command -StateText "Cancelling" -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::DarkOrange)
             }
         }
     }
@@ -1824,6 +2852,12 @@ function Complete-DiagnosticRun {
     Set-TestButtonsEnabled -Enabled $true
 
     if ($wasCancelled) {
+        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+            $curState = $script:StatusRowByKey[$cmdKey].SubItems[1].Text
+            if ($curState -eq "Queued" -or $curState -eq "Cancelling" -or $curState -eq "Running...") {
+                Set-TestRowState -Command $cmdKey -StateText "Cancelled" -TimeText "-" -Color ([System.Drawing.Color]::DarkOrange)
+            }
+        }
         Write-OutputBox "`r`n=== $($script:RunState.RunTitle) Cancelled (${elapsedSec}s) ===`r`n" "DarkOrange"
         Update-Progress -Value 0 -StatusText "Cancelled (Threads: $($script:MaxThreads))"
         return
@@ -1862,7 +2896,8 @@ $script:UiTimer.Add_Tick({
         if ($job.Done) { continue }
 
         if ($job.Handle.IsCompleted) {
-            $job.Done   = $true
+            $job.Done = $true
+            $job.Stopwatch.Stop()
             $taskResult = $null
             try {
                 $output = $job.PowerShell.EndInvoke($job.Handle)
@@ -1875,7 +2910,7 @@ $script:UiTimer.Add_Tick({
                         Group      = $job.Group
                         Passed     = $false
                         Skipped    = $false
-                        DurationMs = 0
+                        DurationMs = [int]$job.Stopwatch.ElapsedMilliseconds
                         Lines      = @(@{ Text = "$($job.Name): ERROR`r`n$errText"; Color = "Red" })
                     }
                 }
@@ -1886,7 +2921,7 @@ $script:UiTimer.Add_Tick({
                         Group      = $job.Group
                         Passed     = $false
                         Skipped    = $false
-                        DurationMs = 0
+                        DurationMs = [int]$job.Stopwatch.ElapsedMilliseconds
                         Lines      = @(@{ Text = "$($job.Name): ERROR`r`n$($_.Exception.Message)"; Color = "Red" })
                     }
                 }
@@ -1900,6 +2935,17 @@ $script:UiTimer.Add_Tick({
                 }
                 Write-OutputBox "" "Black"
                 [void]$script:RunState.Results.Add($taskResult)
+
+                $durLabel = ("{0:0.00}s" -f ($taskResult.DurationMs / 1000.0))
+                if ($taskResult.Skipped) {
+                    Set-TestRowState -Command $job.Command -StateText "SKIPPED" -TimeText $durLabel -Color ([System.Drawing.Color]::DimGray)
+                } elseif ($taskResult.Passed) {
+                    Set-TestRowState -Command $job.Command -StateText "PASSED" -TimeText $durLabel -Color ([System.Drawing.Color]::ForestGreen)
+                } else {
+                    Set-TestRowState -Command $job.Command -StateText "FAILED" -TimeText $durLabel -Color ([System.Drawing.Color]::Firebrick)
+                }
+            } elseif ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled) {
+                Set-TestRowState -Command $job.Command -StateText "Cancelled" -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::DarkOrange)
             }
 
             $script:RunState.CompletedTasks++
@@ -1911,6 +2957,9 @@ $script:UiTimer.Add_Tick({
             Update-Progress -Value $pct -StatusText "Running $($script:RunState.RunTitle): $($script:RunState.CompletedTasks) of $($script:RunState.TotalTasks) complete ($runningNow active, ${elapsedSec}s)..."
         } else {
             $allDone = $false
+            if (-not ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled)) {
+                Set-TestRowState -Command $job.Command -StateText "Running..." -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::RoyalBlue)
+            }
         }
     }
 
@@ -1940,9 +2989,11 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     Start-DiagnosticRun `
-        -RunTitle "Physical Link Test" `
+        -RunTitle "Physical Link & DHCP Tests" `
+        -HeaderText "=== Running Physical Link & DHCP Tests (Parallel) ===" `
         -Phase1Tasks @(
-            @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
+            @{ Name = "Physical Link";    Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
+            @{ Name = "DHCP & IP Health"; Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" }
         )
 }
 
@@ -1959,9 +3010,10 @@ function Start-DNSRun {
 
 function Start-GateWayRun {
     Start-DiagnosticRun `
-        -RunTitle "Gateway Tests" `
-        -HeaderText "=== Running Gateway Tests (Parallel) ===" `
-        -TotalTaskCount 3 `
+        -RunTitle "Gateway & Routing Tests" `
+        -HeaderText "=== Running Gateway & Routing Tests (Parallel) ===" `
+        -TotalTaskCount 5 `
+        -QueuedCommands @("Invoke-LocalGatewayPingTest", "Invoke-ISPGatewayPingTest", "Invoke-LatencyJitterTest", "Invoke-TraceRouteTest") `
         -Phase1Tasks @(
             @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
         ) `
@@ -1970,8 +3022,10 @@ function Start-GateWayRun {
             $first  = @($phase1Results)[0]
             $physOk = ($null -ne $first -and [bool]$first.Passed)
             return @(
-                @{ Name = "Local Gateway Ping"; Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
-                @{ Name = "ISP Gateway Ping";   Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" }
+                @{ Name = "Local Gateway Ping";   Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
+                @{ Name = "ISP Gateway Ping";     Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
+                @{ Name = "Latency & Jitter";     Group = "GateWay"; Command = "Invoke-LatencyJitterTest" },
+                @{ Name = "Traceroute (1.1.1.1)"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
             )
         }
 }
@@ -1981,17 +3035,23 @@ function Start-ExternalRun {
         -RunTitle "External Tests" `
         -HeaderText "=== Running External Tests (Parallel) ===" `
         -Phase1Tasks @(
-            @{ Name = "External Ping";     Group = "External"; Command = "Invoke-ExternalPingTest" },
-            @{ Name = "Port Connectivity"; Group = "External"; Command = "Invoke-PortConnectivityTest" },
-            @{ Name = "Cloud Services";    Group = "External"; Command = "Invoke-CloudServicesTest" }
+            @{ Name = "External Ping";         Group = "External"; Command = "Invoke-ExternalPingTest" },
+            @{ Name = "Port Connectivity";     Group = "External"; Command = "Invoke-PortConnectivityTest" },
+            @{ Name = "HTTP & Captive Portal"; Group = "External"; Command = "Invoke-HTTPAndCaptivePortalTest" },
+            @{ Name = "Path MTU";              Group = "External"; Command = "Invoke-PathMTUTest" },
+            @{ Name = "Cloud Services";        Group = "External"; Command = "Invoke-CloudServicesTest" }
         )
 }
 
 function Start-AllTestsRun {
+    $phase2Registry = @($script:TestRegistry | Where-Object { $_.IncludeInRunAll -and $_.Id -ne "PhysicalLink" })
+    $queuedCmds     = @($phase2Registry | ForEach-Object { $_.Command })
+
     Start-DiagnosticRun `
         -RunTitle "All Tests" `
         -HeaderText "=== Running All Tests (Multi-Threaded) ===`r`n" `
-        -TotalTaskCount 9 `
+        -TotalTaskCount ($phase2Registry.Count + 1) `
+        -QueuedCommands $queuedCmds `
         -ShowSummaryDialog $true `
         -Phase1Tasks @(
             @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
@@ -2000,21 +3060,21 @@ function Start-AllTestsRun {
             param($phase1Results)
             $first  = @($phase1Results)[0]
             $physOk = ($null -ne $first -and [bool]$first.Passed)
-            return @(
-                @{ Name = "Local Gateway Ping";        Group = "GateWay";  Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
-                @{ Name = "ISP Gateway Ping";          Group = "GateWay";  Command = "Invoke-ISPGatewayPingTest" },
-                @{ Name = "DNS Servers per Interface"; Group = "DNS";      Command = "Invoke-DNSServersPerInterfaceTest" },
-                @{ Name = "Local DNS";                 Group = "DNS";      Command = "Invoke-LocalDNSTest" },
-                @{ Name = "Public DNS";                Group = "DNS";      Command = "Invoke-PublicDNSTest" },
-                @{ Name = "External Ping";             Group = "External"; Command = "Invoke-ExternalPingTest" },
-                @{ Name = "Port Connectivity";         Group = "External"; Command = "Invoke-PortConnectivityTest" },
-                @{ Name = "Cloud Services";            Group = "External"; Command = "Invoke-CloudServicesTest" }
-            )
+            $tasks  = New-Object System.Collections.ArrayList
+            foreach ($entry in ($script:TestRegistry | Where-Object { $_.IncludeInRunAll -and $_.Id -ne "PhysicalLink" })) {
+                $tDef = @{ Name = $entry.Name; Group = $entry.Group; Command = $entry.Command }
+                if ($entry.Id -eq "LocalGatewayPing") {
+                    $tDef["Parameters"] = @{ PhysicalConnected = $physOk }
+                }
+                [void]$tasks.Add($tDef)
+            }
+            return $tasks.ToArray()
         }
 }
 
 <#-----------------------------------------Menu Bar----------------------------------------#>
 $menuStrip = New-Object System.Windows.Forms.MenuStrip
+$menuStrip.Dock = "Top"
 $menuStrip.ShowItemToolTips = $true
 
 # 1. Advanced Menu
@@ -2149,33 +3209,49 @@ $advancedMenu.DropDownItems.Add($script:InstallSeparator) | Out-Null
 $advancedMenu.DropDownItems.Add($script:InstallMenuItem)  | Out-Null
 Update-InstallMenuVisibility
 
-# 2. Credits Menu
+# 2. View Menu (toggle Live Status Panel)
+$viewMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$viewMenu.Text = "&View"
+
+$script:ViewStatusMenuItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:ViewStatusMenuItem.Text = "Live Status Panel"
+$script:ViewStatusMenuItem.Checked = $false
+$script:ViewStatusMenuItem.Add_Click({
+    Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
+})
+$viewMenu.DropDownItems.Add($script:ViewStatusMenuItem) | Out-Null
+
+# 3. Credits Menu
 $creditsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $creditsMenu.Text = "&Credits"
 $creditsMenu.Add_Click({
     [System.Windows.Forms.MessageBox]::Show("NetDiag v$($script:NetDiagVersion) (Multi-Threaded)`nDeveloped by Jo-Labs`nWeb: jo-labs.tech`n`nWAN IP Resolution by ipinfo.io", "About NetDiag")
 })
 
-# 3. Donations Menu
+# 4. Donations Menu
 $donationsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $donationsMenu.Text = "&Donations"
 $donationsMenu.Add_Click({
     [System.Windows.Forms.MessageBox]::Show("Support for Jo-Labs is appreciated! Link coming soon.", "Donations")
 })
 
-# Attach MenuStrip to form
 $menuStrip.Items.Add($advancedMenu)  | Out-Null
+$menuStrip.Items.Add($viewMenu)      | Out-Null
 $menuStrip.Items.Add($creditsMenu)   | Out-Null
 $menuStrip.Items.Add($donationsMenu) | Out-Null
 $form.MainMenuStrip = $menuStrip
+
+# Dock order matters in WinForms: Fill first, then Right drawer, then Top menu strip
+$form.Controls.Add($mainPanel)
+$form.Controls.Add($statusDrawerPanel)
 $form.Controls.Add($menuStrip)
 
 <#-----------------------------------------Main Buttons----------------------------------------#>
 $tests = @(
-    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks if the network adapter has a physical connection or that Wi-Fi radio has a data layer link." },
-    @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface, local/AD, and public DNS resolution tests in parallel." },
-    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then pings the local gateway and ISP gateway in parallel." },
-    @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, HTTP/HTTPS port connectivity, and 15 cloud services in parallel." }
+    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static IP/DNS overrides." },
+    @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface DNS, local/AD DNS (with loopback & hosts checks), and public DNS/hijacking tests in parallel." },
+    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and parallel traceroute." },
+    @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, ports (80/443/53/M365), HTTP/captive portal/proxy/VPN, Path MTU, and 15 cloud services." }
 )
 
 foreach ($test in $tests) {
@@ -2196,7 +3272,7 @@ $runAllButton.Text = "Run All Tests"
 $runAllButton.TextAlign = "MiddleCenter"
 $runAllButton.Add_Click({ Start-AllTestsRun })
 $buttonPanel.Controls.Add($runAllButton)
-$toolTip.SetToolTip($runAllButton, "Runs all diagnostic tests concurrently using multi-threading.")
+$toolTip.SetToolTip($runAllButton, "Runs all 14 diagnostic tests concurrently using multi-threading.")
 [void]$script:RunControls.Add($runAllButton)
 
 # Cancel Tests button
@@ -2217,11 +3293,25 @@ $clearButton.TextAlign = "MiddleCenter"
 $clearButton.Add_Click({
     $outputBox.Clear()
     if (-not $script:RunState.IsRunning) {
+        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+            Set-TestRowState -Command $cmdKey -StateText "Idle" -TimeText "-" -Color ([System.Drawing.Color]::DimGray)
+        }
         Update-Progress -Value 0 -StatusText "Idle (Threads: $($script:MaxThreads))"
     }
 })
 $buttonPanel.Controls.Add($clearButton)
-$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window.")
+$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window and resets status indicators.")
+
+# Pop-Out Status Panel toggle button
+$script:ToggleDrawerButton = New-Object System.Windows.Forms.Button
+$script:ToggleDrawerButton.Size = New-Object System.Drawing.Size(130, 35)
+$script:ToggleDrawerButton.Text = "Status Panel >>"
+$script:ToggleDrawerButton.TextAlign = "MiddleCenter"
+$script:ToggleDrawerButton.Add_Click({
+    Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
+})
+$buttonPanel.Controls.Add($script:ToggleDrawerButton)
+$toolTip.SetToolTip($script:ToggleDrawerButton, "Opens or collapses the right-side live test status panel.")
 
 <#-----------------------------------------Lifecycle & Startup----------------------------------------#>
 # Pre-warm the RunspacePool on startup so the first button click executes immediately

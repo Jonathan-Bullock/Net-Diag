@@ -138,13 +138,18 @@ Export-ModuleMember -Function @(
     "Invoke-ParallelDnsResolve",
     "Invoke-ParallelTcpConnect",
     "Invoke-PhysicalLinkTest",
+    "Invoke-DHCPAndIPHealthTest",
     "Invoke-LocalGatewayPingTest",
     "Invoke-ISPGatewayPingTest",
+    "Invoke-LatencyJitterTest",
+    "Invoke-TraceRouteTest",
     "Invoke-DNSServersPerInterfaceTest",
     "Invoke-LocalDNSTest",
     "Invoke-PublicDNSTest",
     "Invoke-ExternalPingTest",
     "Invoke-PortConnectivityTest",
+    "Invoke-HTTPAndCaptivePortalTest",
+    "Invoke-PathMTUTest",
     "Invoke-CloudServicesTest",
     "Invoke-IPConfigTask"
 )

@@ -1,8 +1,8 @@
-# NetDiag v16.1 - Central Test Registry
+# NetDiag v16.2 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
-# and the GUI's Advanced -> Individual Tests dropdown menu.
+# the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.1"
+$script:NetDiagVersion = "16.2"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -16,6 +16,17 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
             Description         = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
+        },
+        [PSCustomObject]@{
+            Id                  = "DHCPAndIPHealth"
+            Name                = "DHCP & IP Health"
+            Group               = "Physical Link"
+            Command             = "Invoke-DHCPAndIPHealthTest"
+            File                = "Test-DHCPAndIPHealth.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
         },
         [PSCustomObject]@{
             Id                  = "LocalGatewayPing"
@@ -40,6 +51,28 @@ function Get-NetDiagTestRegistry {
             Description         = "Looks up public WAN IP/ISP via ipinfo.io and pings the WAN IP."
         },
         [PSCustomObject]@{
+            Id                  = "LatencyJitter"
+            Name                = "Latency & Jitter"
+            Group               = "GateWay"
+            Command             = "Invoke-LatencyJitterTest"
+            File                = "Test-LatencyJitter.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Sends a 10-packet burst simultaneously to Local Gateway and 1.1.1.1 to isolate LAN vs WAN packet loss and jitter."
+        },
+        [PSCustomObject]@{
+            Id                  = "TraceRoute"
+            Name                = "Traceroute (1.1.1.1)"
+            Group               = "GateWay"
+            Command             = "Invoke-TraceRouteTest"
+            File                = "Test-TraceRoute.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Runs a fast parallel traceroute (TTL 1..20 simultaneously) with parallel reverse DNS."
+        },
+        [PSCustomObject]@{
             Id                  = "DNSServersPerInterface"
             Name                = "DNS Servers per Interface"
             Group               = "DNS"
@@ -48,7 +81,7 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelPing")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Pings all configured DNS servers across active network interfaces in parallel."
+            Description         = "Pings all configured DNS servers across active network interfaces in parallel and flags loopback DNS."
         },
         [PSCustomObject]@{
             Id                  = "LocalDNS"
@@ -59,7 +92,7 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelDnsResolve")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Tests localhost resolution, interface DNS servers, and Active Directory domain controllers."
+            Description         = "Tests localhost, interface DNS servers (with loopback warning), hosts file overrides, and Active Directory DCs."
         },
         [PSCustomObject]@{
             Id                  = "PublicDNS"
@@ -92,7 +125,29 @@ function Get-NetDiagTestRegistry {
             Helpers             = @("Invoke-ParallelTcpConnect")
             IncludeInRunAll     = $true
             IncludeInIndividual = $true
-            Description         = "Tests outbound TCP connectivity on HTTP (80) and HTTPS (443) in parallel."
+            Description         = "Tests outbound TCP connectivity on HTTP (80), HTTPS (443), DNS-TCP (53), and Microsoft 365 (443) in parallel."
+        },
+        [PSCustomObject]@{
+            Id                  = "HTTPAndCaptivePortal"
+            Name                = "HTTP & Captive Portal"
+            Group               = "External"
+            Command             = "Invoke-HTTPAndCaptivePortalTest"
+            File                = "Test-HTTPAndCaptivePortal.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Runs real HTTP/HTTPS GET requests to common websites, checks for captive portals/block pages, proxy settings, and active VPNs."
+        },
+        [PSCustomObject]@{
+            Id                  = "PathMTU"
+            Name                = "Path MTU"
+            Group               = "External"
+            Command             = "Invoke-PathMTUTest"
+            File                = "Test-PathMTU.ps1"
+            Helpers             = @()
+            IncludeInRunAll     = $true
+            IncludeInIndividual = $true
+            Description         = "Probes DontFragment payloads (1500/1428/1378/1308 MTU) in parallel to detect VPN/PPPoE MTU black holes."
         },
         [PSCustomObject]@{
             Id                  = "CloudServices"

@@ -46,17 +46,20 @@ function Invoke-DNSServersPerInterfaceTest {
                 foreach ($server in $dnsServers) {
                     $pr = $pingLookup[$server]
                     $ok = ($null -ne $pr -and $pr.Success)
+                    $isLoopback = ($server -eq "::1" -or $server -like "127.*")
+                    $lbNote = if ($isLoopback) { " [WARNING: Loopback DNS]" } else { "" }
                     [void]$ifaceResults.Add([PSCustomObject]@{
                         Server        = $server
+                        IsLoopback    = $isLoopback
                         Success       = $ok
                         RoundtripTime = if ($pr) { $pr.RoundtripTime } else { $null }
                     })
                     if ($ok) {
-                        $text   += " - DNS Server ${server}: PASSED ($($pr.RoundtripTime) ms)`r`n"
+                        $text   += " - DNS Server ${server}${lbNote}: PASSED ($($pr.RoundtripTime) ms)`r`n"
                         $success = $true
-                        $color   = "Green"
+                        if ($color -ne "DarkOrange") { $color = if ($isLoopback) { "DarkOrange" } else { "Green" } }
                     } else {
-                        $text   += " - DNS Server ${server}: FAILED`r`n"
+                        $text   += " - DNS Server ${server}${lbNote}: FAILED`r`n"
                     }
                 }
             } else {

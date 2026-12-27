@@ -1,4 +1,4 @@
-# NetDiag v16.1 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v16.2 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # Run directly from src/ during development, or build a single-file release with Build-NetDiag.ps1.
 
@@ -7,7 +7,7 @@ try { Clear-Host } catch { }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 / .NET Framework for HTTPS calls (ipinfo.io / installer)
+# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 / .NET Framework for HTTPS calls
 try {
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 } catch { }
@@ -17,7 +17,6 @@ $script:SourceRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).
 #region MODULE_LOAD
 # During development, dot-source modular core & test files from src/.
 # Build-NetDiag.ps1 replaces this region with the inlined source when creating a single-file / PS2EXE bundle.
-
 foreach ($coreFile in @("ParallelHelpers.ps1", "TestRegistry.ps1", "Installer.ps1")) {
     $corePath = Join-Path (Join-Path $script:SourceRoot "Core") $coreFile
     if (-not (Test-Path -Path $corePath)) {
@@ -86,59 +85,186 @@ function Close-RunspacePool {
 }
 
 <#-----------------------------------------UI Setup----------------------------------------#>
+$script:BaseFormWidth    = 620
+$script:DrawerWidth      = 320
+$script:DrawerOpen       = $false
+$script:UserClosedDrawer = $false
+
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
-$form.Size = New-Object System.Drawing.Size(620, 660)
-$form.MinimumSize = New-Object System.Drawing.Size(620, 660)
+$form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+$form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
 $form.StartPosition = "CenterScreen"
+
+# Main left panel (fills available space left of the collapsible status drawer)
+$mainPanel = New-Object System.Windows.Forms.Panel
+$mainPanel.Dock = "Fill"
+$mainPanel.Size = New-Object System.Drawing.Size(604, 600)
 
 # Output RichTextBox (color-coded)
 $outputBox = New-Object System.Windows.Forms.RichTextBox
-$outputBox.Location = New-Object System.Drawing.Point(10, 35)
-$outputBox.Size = New-Object System.Drawing.Size(580, 310)
+$outputBox.Location = New-Object System.Drawing.Point(10, 10)
+$outputBox.Size = New-Object System.Drawing.Size(584, 315)
 $outputBox.Multiline = $true
 $outputBox.ScrollBars = "Vertical"
 $outputBox.ReadOnly = $true
 $outputBox.Anchor = "Top,Left,Right,Bottom"
 $outputBox.Font = New-Object System.Drawing.Font("Consolas", 10)
-$form.Controls.Add($outputBox)
+$mainPanel.Controls.Add($outputBox)
 
 # Progress bar
 $progressBar = New-Object System.Windows.Forms.ProgressBar
-$progressBar.Location = New-Object System.Drawing.Point(10, 355)
-$progressBar.Size = New-Object System.Drawing.Size(580, 20)
+$progressBar.Location = New-Object System.Drawing.Point(10, 335)
+$progressBar.Size = New-Object System.Drawing.Size(584, 20)
 $progressBar.Minimum = 0
 $progressBar.Maximum = 100
 $progressBar.Value = 0
 $progressBar.Anchor = "Bottom, Left, Right"
-$form.Controls.Add($progressBar)
+$mainPanel.Controls.Add($progressBar)
 
 # Status label
 $statusLabel = New-Object System.Windows.Forms.Label
-$statusLabel.Location = New-Object System.Drawing.Point(10, 385)
-$statusLabel.Size = New-Object System.Drawing.Size(580, 20)
+$statusLabel.Location = New-Object System.Drawing.Point(10, 362)
+$statusLabel.Size = New-Object System.Drawing.Size(584, 20)
 $statusLabel.Text = "Status: Idle (Threads: $($script:MaxThreads))"
 $statusLabel.Anchor = "Bottom, Left, Right"
-$form.Controls.Add($statusLabel)
+$mainPanel.Controls.Add($statusLabel)
 
 # Dynamic button layout panel
 $buttonPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$buttonPanel.Location = New-Object System.Drawing.Point(10, 415)
-$buttonPanel.Size = New-Object System.Drawing.Size(580, 195)
+$buttonPanel.Location = New-Object System.Drawing.Point(10, 388)
+$buttonPanel.Size = New-Object System.Drawing.Size(584, 185)
 $buttonPanel.FlowDirection = "LeftToRight"
 $buttonPanel.WrapContents = $true
 $buttonPanel.Anchor = "Bottom, Left, Right"
 $buttonPanel.Padding = New-Object System.Windows.Forms.Padding(5)
 $buttonPanel.AutoScroll = $true
-$form.Controls.Add($buttonPanel)
+$mainPanel.Controls.Add($buttonPanel)
 
-# Credit label in the lower right corner
+# Credit label in the lower right corner of the main panel
 $creditLabel = New-Object System.Windows.Forms.Label
 $creditLabel.Text = "jo-labs.tech"
 $creditLabel.AutoSize = $true
-$creditLabel.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 100), ($form.ClientSize.Height - 20))
+$creditLabel.Location = New-Object System.Drawing.Point(515, 578)
 $creditLabel.Anchor = "Bottom,Right"
-$form.Controls.Add($creditLabel)
+$mainPanel.Controls.Add($creditLabel)
+
+<#-----------------------------------------Right-Side Pop-Out Live Status Drawer----------------------------------------#>
+$statusDrawerPanel = New-Object System.Windows.Forms.Panel
+$statusDrawerPanel.Dock        = "Right"
+$statusDrawerPanel.Width       = $script:DrawerWidth
+$statusDrawerPanel.Visible     = $false
+$statusDrawerPanel.BorderStyle = "FixedSingle"
+$statusDrawerPanel.Padding     = New-Object System.Windows.Forms.Padding(6)
+
+$drawerHeaderLabel = New-Object System.Windows.Forms.Label
+$drawerHeaderLabel.Text      = "Live Test Status (double-click to run)"
+$drawerHeaderLabel.Dock      = "Top"
+$drawerHeaderLabel.Height    = 24
+$drawerHeaderLabel.Font      = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$drawerHeaderLabel.TextAlign = "MiddleLeft"
+
+$statusListView = New-Object System.Windows.Forms.ListView
+$statusListView.Dock          = "Fill"
+$statusListView.View          = [System.Windows.Forms.View]::Details
+$statusListView.FullRowSelect = $true
+$statusListView.GridLines     = $true
+$statusListView.ShowGroups    = $true
+$statusListView.MultiSelect   = $false
+$statusListView.HideSelection = $false
+
+[void]$statusListView.Columns.Add("Test", 150)
+[void]$statusListView.Columns.Add("Status", 82)
+[void]$statusListView.Columns.Add("Time", 60)
+
+$script:StatusGroups   = @{}
+$script:StatusRowByKey = @{}
+foreach ($grpName in @("Physical Link", "GateWay", "DNS", "External")) {
+    $lvGroup = New-Object System.Windows.Forms.ListViewGroup($grpName, $grpName)
+    [void]$statusListView.Groups.Add($lvGroup)
+    $script:StatusGroups[$grpName] = $lvGroup
+}
+
+foreach ($entry in ($script:TestRegistry | Where-Object { $_.IncludeInIndividual })) {
+    $lvi = New-Object System.Windows.Forms.ListViewItem($entry.Name)
+    $lvi.UseItemStyleForSubItems = $false
+    [void]$lvi.SubItems.Add("Idle")
+    [void]$lvi.SubItems.Add("-")
+    $lvi.SubItems[1].ForeColor = [System.Drawing.Color]::DimGray
+    $lvi.SubItems[2].ForeColor = [System.Drawing.Color]::DimGray
+    $lvi.Tag = $entry
+    if ($script:StatusGroups.ContainsKey($entry.Group)) {
+        $lvi.Group = $script:StatusGroups[$entry.Group]
+    }
+    [void]$statusListView.Items.Add($lvi)
+    $script:StatusRowByKey[$entry.Command] = $lvi
+}
+
+$statusListView.Add_DoubleClick({
+    if ($script:RunState.IsRunning) { return }
+    if ($statusListView.SelectedItems.Count -gt 0) {
+        $entry = $statusListView.SelectedItems[0].Tag
+        if ($entry) {
+            Start-SingleTestRun -TestEntry $entry
+        }
+    }
+})
+
+$statusDrawerPanel.Controls.Add($statusListView)
+$statusDrawerPanel.Controls.Add($drawerHeaderLabel)
+
+function Set-StatusDrawerVisible {
+    param(
+        [bool]$Show,
+        [bool]$FromUser = $false
+    )
+    if ($FromUser) {
+        $script:UserClosedDrawer = (-not $Show)
+    }
+    if ($script:DrawerOpen -eq $Show) { return }
+
+    $script:DrawerOpen = $Show
+    if ($Show) {
+        $form.MinimumSize = New-Object System.Drawing.Size(($script:BaseFormWidth + $script:DrawerWidth), 660)
+        $form.Width       = $form.Width + $script:DrawerWidth
+        $statusDrawerPanel.Visible = $true
+    } else {
+        $statusDrawerPanel.Visible = $false
+        $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+        $form.Width       = [Math]::Max($script:BaseFormWidth, ($form.Width - $script:DrawerWidth))
+    }
+
+    if ($script:ToggleDrawerButton) {
+        $script:ToggleDrawerButton.Text = if ($Show) { "<< Status Panel" } else { "Status Panel >>" }
+    }
+    if ($script:ViewStatusMenuItem) {
+        $script:ViewStatusMenuItem.Checked = $Show
+    }
+}
+
+function Set-TestRowState {
+    param(
+        [string]$Command,
+        [string]$StateText,
+        [string]$TimeText = "-",
+        [System.Drawing.Color]$Color = [System.Drawing.Color]::Black
+    )
+    if (-not $script:StatusRowByKey.ContainsKey($Command)) { return }
+    $lvi = $script:StatusRowByKey[$Command]
+    $lvi.SubItems[1].Text      = $StateText
+    $lvi.SubItems[1].ForeColor = $Color
+    $lvi.SubItems[2].Text      = $TimeText
+    $lvi.SubItems[2].ForeColor = $Color
+}
+
+function Reset-StatusPanelRows {
+    param([string[]]$QueuedCommands = @())
+    foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+        if ($QueuedCommands -contains $cmdKey) {
+            Set-TestRowState -Command $cmdKey -StateText "Queued" -TimeText "-" -Color ([System.Drawing.Color]::SlateGray)
+        }
+    }
+}
 
 # ToolTip configuration
 $toolTip = New-Object System.Windows.Forms.ToolTip
@@ -217,12 +343,17 @@ function Start-TaskBatch {
         }
         [void]$ps.AddParameter("CancelFlag", $script:RunState.CancelFlag)
 
+        $jobSw  = [System.Diagnostics.Stopwatch]::StartNew()
         $handle = $ps.BeginInvoke()
+        Set-TestRowState -Command $def.Command -StateText "Running..." -TimeText "0.0s" -Color ([System.Drawing.Color]::RoyalBlue)
+
         [void]$jobs.Add([PSCustomObject]@{
             Name       = $def.Name
             Group      = $def.Group
+            Command    = $def.Command
             PowerShell = $ps
             Handle     = $handle
+            Stopwatch  = $jobSw
             Done       = $false
         })
     }
@@ -234,6 +365,7 @@ function Start-DiagnosticRun {
         [string]$RunTitle,
         [object[]]$Phase1Tasks,
         [scriptblock]$Phase2Builder = $null,
+        [string[]]$QueuedCommands = @(),
         [int]$TotalTaskCount = 0,
         [bool]$ShowSummaryDialog = $false,
         [string]$HeaderText = $null
@@ -245,6 +377,15 @@ function Start-DiagnosticRun {
         Initialize-RunspacePool -MaxThreads $script:MaxThreads
     }
 
+    # Auto-pop out the live status panel for multi-test runs unless user explicitly closed it
+    $effectiveTotal = if ($TotalTaskCount -gt 0) { $TotalTaskCount } else { $Phase1Tasks.Count }
+    if ($effectiveTotal -gt 1 -and -not $script:DrawerOpen -and -not $script:UserClosedDrawer) {
+        Set-StatusDrawerVisible -Show $true -FromUser $false
+    }
+
+    $allQueued = @($Phase1Tasks | ForEach-Object { $_.Command }) + @($QueuedCommands)
+    Reset-StatusPanelRows -QueuedCommands $allQueued
+
     if ($HeaderText) {
         Write-OutputBox $HeaderText "Black"
     }
@@ -253,7 +394,7 @@ function Start-DiagnosticRun {
     $script:RunState.RunTitle          = $RunTitle
     $script:RunState.Stopwatch         = [System.Diagnostics.Stopwatch]::StartNew()
     $script:RunState.Phase2Builder     = $Phase2Builder
-    $script:RunState.TotalTasks        = if ($TotalTaskCount -gt 0) { $TotalTaskCount } else { $Phase1Tasks.Count }
+    $script:RunState.TotalTasks        = $effectiveTotal
     $script:RunState.CompletedTasks    = 0
     $script:RunState.Results           = New-Object System.Collections.ArrayList
     $script:RunState.ShowSummaryDialog = $ShowSummaryDialog
@@ -278,6 +419,7 @@ function Stop-DiagnosticRun {
         foreach ($job in $script:RunState.ActiveJobs) {
             if (-not $job.Done) {
                 try { $job.PowerShell.BeginStop($null, $null) | Out-Null } catch { }
+                Set-TestRowState -Command $job.Command -StateText "Cancelling" -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::DarkOrange)
             }
         }
     }
@@ -294,6 +436,12 @@ function Complete-DiagnosticRun {
     Set-TestButtonsEnabled -Enabled $true
 
     if ($wasCancelled) {
+        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+            $curState = $script:StatusRowByKey[$cmdKey].SubItems[1].Text
+            if ($curState -eq "Queued" -or $curState -eq "Cancelling" -or $curState -eq "Running...") {
+                Set-TestRowState -Command $cmdKey -StateText "Cancelled" -TimeText "-" -Color ([System.Drawing.Color]::DarkOrange)
+            }
+        }
         Write-OutputBox "`r`n=== $($script:RunState.RunTitle) Cancelled (${elapsedSec}s) ===`r`n" "DarkOrange"
         Update-Progress -Value 0 -StatusText "Cancelled (Threads: $($script:MaxThreads))"
         return
@@ -332,7 +480,8 @@ $script:UiTimer.Add_Tick({
         if ($job.Done) { continue }
 
         if ($job.Handle.IsCompleted) {
-            $job.Done   = $true
+            $job.Done = $true
+            $job.Stopwatch.Stop()
             $taskResult = $null
             try {
                 $output = $job.PowerShell.EndInvoke($job.Handle)
@@ -345,7 +494,7 @@ $script:UiTimer.Add_Tick({
                         Group      = $job.Group
                         Passed     = $false
                         Skipped    = $false
-                        DurationMs = 0
+                        DurationMs = [int]$job.Stopwatch.ElapsedMilliseconds
                         Lines      = @(@{ Text = "$($job.Name): ERROR`r`n$errText"; Color = "Red" })
                     }
                 }
@@ -356,7 +505,7 @@ $script:UiTimer.Add_Tick({
                         Group      = $job.Group
                         Passed     = $false
                         Skipped    = $false
-                        DurationMs = 0
+                        DurationMs = [int]$job.Stopwatch.ElapsedMilliseconds
                         Lines      = @(@{ Text = "$($job.Name): ERROR`r`n$($_.Exception.Message)"; Color = "Red" })
                     }
                 }
@@ -370,6 +519,17 @@ $script:UiTimer.Add_Tick({
                 }
                 Write-OutputBox "" "Black"
                 [void]$script:RunState.Results.Add($taskResult)
+
+                $durLabel = ("{0:0.00}s" -f ($taskResult.DurationMs / 1000.0))
+                if ($taskResult.Skipped) {
+                    Set-TestRowState -Command $job.Command -StateText "SKIPPED" -TimeText $durLabel -Color ([System.Drawing.Color]::DimGray)
+                } elseif ($taskResult.Passed) {
+                    Set-TestRowState -Command $job.Command -StateText "PASSED" -TimeText $durLabel -Color ([System.Drawing.Color]::ForestGreen)
+                } else {
+                    Set-TestRowState -Command $job.Command -StateText "FAILED" -TimeText $durLabel -Color ([System.Drawing.Color]::Firebrick)
+                }
+            } elseif ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled) {
+                Set-TestRowState -Command $job.Command -StateText "Cancelled" -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::DarkOrange)
             }
 
             $script:RunState.CompletedTasks++
@@ -381,6 +541,9 @@ $script:UiTimer.Add_Tick({
             Update-Progress -Value $pct -StatusText "Running $($script:RunState.RunTitle): $($script:RunState.CompletedTasks) of $($script:RunState.TotalTasks) complete ($runningNow active, ${elapsedSec}s)..."
         } else {
             $allDone = $false
+            if (-not ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled)) {
+                Set-TestRowState -Command $job.Command -StateText "Running..." -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::RoyalBlue)
+            }
         }
     }
 
@@ -410,9 +573,11 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     Start-DiagnosticRun `
-        -RunTitle "Physical Link Test" `
+        -RunTitle "Physical Link & DHCP Tests" `
+        -HeaderText "=== Running Physical Link & DHCP Tests (Parallel) ===" `
         -Phase1Tasks @(
-            @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
+            @{ Name = "Physical Link";    Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
+            @{ Name = "DHCP & IP Health"; Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" }
         )
 }
 
@@ -429,9 +594,10 @@ function Start-DNSRun {
 
 function Start-GateWayRun {
     Start-DiagnosticRun `
-        -RunTitle "Gateway Tests" `
-        -HeaderText "=== Running Gateway Tests (Parallel) ===" `
-        -TotalTaskCount 3 `
+        -RunTitle "Gateway & Routing Tests" `
+        -HeaderText "=== Running Gateway & Routing Tests (Parallel) ===" `
+        -TotalTaskCount 5 `
+        -QueuedCommands @("Invoke-LocalGatewayPingTest", "Invoke-ISPGatewayPingTest", "Invoke-LatencyJitterTest", "Invoke-TraceRouteTest") `
         -Phase1Tasks @(
             @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
         ) `
@@ -440,8 +606,10 @@ function Start-GateWayRun {
             $first  = @($phase1Results)[0]
             $physOk = ($null -ne $first -and [bool]$first.Passed)
             return @(
-                @{ Name = "Local Gateway Ping"; Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
-                @{ Name = "ISP Gateway Ping";   Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" }
+                @{ Name = "Local Gateway Ping";   Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
+                @{ Name = "ISP Gateway Ping";     Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
+                @{ Name = "Latency & Jitter";     Group = "GateWay"; Command = "Invoke-LatencyJitterTest" },
+                @{ Name = "Traceroute (1.1.1.1)"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
             )
         }
 }
@@ -451,17 +619,23 @@ function Start-ExternalRun {
         -RunTitle "External Tests" `
         -HeaderText "=== Running External Tests (Parallel) ===" `
         -Phase1Tasks @(
-            @{ Name = "External Ping";     Group = "External"; Command = "Invoke-ExternalPingTest" },
-            @{ Name = "Port Connectivity"; Group = "External"; Command = "Invoke-PortConnectivityTest" },
-            @{ Name = "Cloud Services";    Group = "External"; Command = "Invoke-CloudServicesTest" }
+            @{ Name = "External Ping";         Group = "External"; Command = "Invoke-ExternalPingTest" },
+            @{ Name = "Port Connectivity";     Group = "External"; Command = "Invoke-PortConnectivityTest" },
+            @{ Name = "HTTP & Captive Portal"; Group = "External"; Command = "Invoke-HTTPAndCaptivePortalTest" },
+            @{ Name = "Path MTU";              Group = "External"; Command = "Invoke-PathMTUTest" },
+            @{ Name = "Cloud Services";        Group = "External"; Command = "Invoke-CloudServicesTest" }
         )
 }
 
 function Start-AllTestsRun {
+    $phase2Registry = @($script:TestRegistry | Where-Object { $_.IncludeInRunAll -and $_.Id -ne "PhysicalLink" })
+    $queuedCmds     = @($phase2Registry | ForEach-Object { $_.Command })
+
     Start-DiagnosticRun `
         -RunTitle "All Tests" `
         -HeaderText "=== Running All Tests (Multi-Threaded) ===`r`n" `
-        -TotalTaskCount 9 `
+        -TotalTaskCount ($phase2Registry.Count + 1) `
+        -QueuedCommands $queuedCmds `
         -ShowSummaryDialog $true `
         -Phase1Tasks @(
             @{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" }
@@ -470,21 +644,21 @@ function Start-AllTestsRun {
             param($phase1Results)
             $first  = @($phase1Results)[0]
             $physOk = ($null -ne $first -and [bool]$first.Passed)
-            return @(
-                @{ Name = "Local Gateway Ping";        Group = "GateWay";  Command = "Invoke-LocalGatewayPingTest"; Parameters = @{ PhysicalConnected = $physOk } },
-                @{ Name = "ISP Gateway Ping";          Group = "GateWay";  Command = "Invoke-ISPGatewayPingTest" },
-                @{ Name = "DNS Servers per Interface"; Group = "DNS";      Command = "Invoke-DNSServersPerInterfaceTest" },
-                @{ Name = "Local DNS";                 Group = "DNS";      Command = "Invoke-LocalDNSTest" },
-                @{ Name = "Public DNS";                Group = "DNS";      Command = "Invoke-PublicDNSTest" },
-                @{ Name = "External Ping";             Group = "External"; Command = "Invoke-ExternalPingTest" },
-                @{ Name = "Port Connectivity";         Group = "External"; Command = "Invoke-PortConnectivityTest" },
-                @{ Name = "Cloud Services";            Group = "External"; Command = "Invoke-CloudServicesTest" }
-            )
+            $tasks  = New-Object System.Collections.ArrayList
+            foreach ($entry in ($script:TestRegistry | Where-Object { $_.IncludeInRunAll -and $_.Id -ne "PhysicalLink" })) {
+                $tDef = @{ Name = $entry.Name; Group = $entry.Group; Command = $entry.Command }
+                if ($entry.Id -eq "LocalGatewayPing") {
+                    $tDef["Parameters"] = @{ PhysicalConnected = $physOk }
+                }
+                [void]$tasks.Add($tDef)
+            }
+            return $tasks.ToArray()
         }
 }
 
 <#-----------------------------------------Menu Bar----------------------------------------#>
 $menuStrip = New-Object System.Windows.Forms.MenuStrip
+$menuStrip.Dock = "Top"
 $menuStrip.ShowItemToolTips = $true
 
 # 1. Advanced Menu
@@ -619,33 +793,49 @@ $advancedMenu.DropDownItems.Add($script:InstallSeparator) | Out-Null
 $advancedMenu.DropDownItems.Add($script:InstallMenuItem)  | Out-Null
 Update-InstallMenuVisibility
 
-# 2. Credits Menu
+# 2. View Menu (toggle Live Status Panel)
+$viewMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$viewMenu.Text = "&View"
+
+$script:ViewStatusMenuItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:ViewStatusMenuItem.Text = "Live Status Panel"
+$script:ViewStatusMenuItem.Checked = $false
+$script:ViewStatusMenuItem.Add_Click({
+    Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
+})
+$viewMenu.DropDownItems.Add($script:ViewStatusMenuItem) | Out-Null
+
+# 3. Credits Menu
 $creditsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $creditsMenu.Text = "&Credits"
 $creditsMenu.Add_Click({
     [System.Windows.Forms.MessageBox]::Show("NetDiag v$($script:NetDiagVersion) (Multi-Threaded)`nDeveloped by Jo-Labs`nWeb: jo-labs.tech`n`nWAN IP Resolution by ipinfo.io", "About NetDiag")
 })
 
-# 3. Donations Menu
+# 4. Donations Menu
 $donationsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $donationsMenu.Text = "&Donations"
 $donationsMenu.Add_Click({
     [System.Windows.Forms.MessageBox]::Show("Support for Jo-Labs is appreciated! Link coming soon.", "Donations")
 })
 
-# Attach MenuStrip to form
 $menuStrip.Items.Add($advancedMenu)  | Out-Null
+$menuStrip.Items.Add($viewMenu)      | Out-Null
 $menuStrip.Items.Add($creditsMenu)   | Out-Null
 $menuStrip.Items.Add($donationsMenu) | Out-Null
 $form.MainMenuStrip = $menuStrip
+
+# Dock order matters in WinForms: Fill first, then Right drawer, then Top menu strip
+$form.Controls.Add($mainPanel)
+$form.Controls.Add($statusDrawerPanel)
 $form.Controls.Add($menuStrip)
 
 <#-----------------------------------------Main Buttons----------------------------------------#>
 $tests = @(
-    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks if the network adapter has a physical connection or that Wi-Fi radio has a data layer link." },
-    @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface, local/AD, and public DNS resolution tests in parallel." },
-    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then pings the local gateway and ISP gateway in parallel." },
-    @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, HTTP/HTTPS port connectivity, and 15 cloud services in parallel." }
+    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static IP/DNS overrides." },
+    @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface DNS, local/AD DNS (with loopback & hosts checks), and public DNS/hijacking tests in parallel." },
+    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and parallel traceroute." },
+    @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, ports (80/443/53/M365), HTTP/captive portal/proxy/VPN, Path MTU, and 15 cloud services." }
 )
 
 foreach ($test in $tests) {
@@ -666,7 +856,7 @@ $runAllButton.Text = "Run All Tests"
 $runAllButton.TextAlign = "MiddleCenter"
 $runAllButton.Add_Click({ Start-AllTestsRun })
 $buttonPanel.Controls.Add($runAllButton)
-$toolTip.SetToolTip($runAllButton, "Runs all diagnostic tests concurrently using multi-threading.")
+$toolTip.SetToolTip($runAllButton, "Runs all 14 diagnostic tests concurrently using multi-threading.")
 [void]$script:RunControls.Add($runAllButton)
 
 # Cancel Tests button
@@ -687,11 +877,25 @@ $clearButton.TextAlign = "MiddleCenter"
 $clearButton.Add_Click({
     $outputBox.Clear()
     if (-not $script:RunState.IsRunning) {
+        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+            Set-TestRowState -Command $cmdKey -StateText "Idle" -TimeText "-" -Color ([System.Drawing.Color]::DimGray)
+        }
         Update-Progress -Value 0 -StatusText "Idle (Threads: $($script:MaxThreads))"
     }
 })
 $buttonPanel.Controls.Add($clearButton)
-$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window.")
+$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window and resets status indicators.")
+
+# Pop-Out Status Panel toggle button
+$script:ToggleDrawerButton = New-Object System.Windows.Forms.Button
+$script:ToggleDrawerButton.Size = New-Object System.Drawing.Size(130, 35)
+$script:ToggleDrawerButton.Text = "Status Panel >>"
+$script:ToggleDrawerButton.TextAlign = "MiddleCenter"
+$script:ToggleDrawerButton.Add_Click({
+    Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
+})
+$buttonPanel.Controls.Add($script:ToggleDrawerButton)
+$toolTip.SetToolTip($script:ToggleDrawerButton, "Opens or collapses the right-side live test status panel.")
 
 <#-----------------------------------------Lifecycle & Startup----------------------------------------#>
 # Pre-warm the RunspacePool on startup so the first button click executes immediately

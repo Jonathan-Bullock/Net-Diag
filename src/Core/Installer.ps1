@@ -3,7 +3,7 @@
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "16.1")
+    param([string]$Version = "16.2")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -22,7 +22,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "16.1")
+    param([string]$Version = "16.2")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -99,7 +99,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "16.1",
+        [string]$Version = "16.2",
         [string]$ScriptRoot = $null
     )
 
@@ -140,7 +140,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "16.1",
+        [string]$Version = "16.2",
         [string]$SourceExePath = $null
     )
 

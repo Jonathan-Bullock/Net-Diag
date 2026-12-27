@@ -69,19 +69,26 @@ function Invoke-LocalDNSTest {
         }
 
         $ifaceData = New-Object System.Collections.ArrayList
+        $hasLoopbackWarning = $false
         foreach ($ifaceEntry in $ifaceOrder) {
             $text += " - Interface $($ifaceEntry.Alias) DNS:`r`n"
             foreach ($dns in $ifaceEntry.Servers) {
                 $label = "$($ifaceEntry.Alias)|$dns"
                 $dr = $queryLookup[$label]
                 $ok = ($null -ne $dr -and $dr.Success)
+                $isLoopback = ($dns -eq "::1" -or $dns -like "127.*")
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface = $ifaceEntry.Alias
-                    Server    = $dns
-                    Success   = $ok
-                    Error     = if ($dr) { $dr.ErrorMessage } else { $null }
+                    Interface  = $ifaceEntry.Alias
+                    Server     = $dns
+                    IsLoopback = $isLoopback
+                    Success    = $ok
+                    Error      = if ($dr) { $dr.ErrorMessage } else { $null }
                 })
-                if ($ok) {
+                if ($isLoopback) {
+                    $hasLoopbackWarning = $true
+                    $text += "   - WARNING: Loopback DNS Server ${dns} detected -> DNS Resolution: $ok`r`n"
+                    if ($ok) { $success = $true }
+                } elseif ($ok) {
                     $text   += "   - DNS Server ${dns}: PASSED`r`n"
                     $success = $true
                     $color   = "Green"
@@ -92,11 +99,32 @@ function Invoke-LocalDNSTest {
             }
         }
         $data.InterfaceDns = $ifaceData.ToArray()
+        if ($hasLoopbackWarning -and $success) { $color = "DarkOrange" }
     } catch {
         $text += " - Interface DNS enumeration failed: $($_.Exception.Message)`r`n"
     }
 
-    # 3. Test Active Directory domain if joined (with parallel DC pings)
+    # 3. Check Windows hosts file for custom overrides
+    try {
+        $hostsPath = Join-Path $env:WINDIR "System32\drivers\etc\hosts"
+        if (Test-Path -Path $hostsPath) {
+            $customHosts = @(Get-Content -Path $hostsPath -ErrorAction SilentlyContinue | Where-Object {
+                $trimmed = $_.Trim()
+                $trimmed.Length -gt 0 -and -not $trimmed.StartsWith("#") -and ($trimmed -notmatch '^(127\.0\.0\.1|::1)\s+localhost(\s|$)')
+            })
+            if ($customHosts.Count -gt 0) {
+                $text += " - Hosts File Overrides: WARNING ($($customHosts.Count) custom entry/entries found)`r`n"
+                foreach ($entryLine in ($customHosts | Select-Object -First 5)) {
+                    $text += "   - $($entryLine.Trim())`r`n"
+                }
+                if ($success) { $color = "DarkOrange" }
+            } else {
+                $text += " - Hosts File Overrides: None (clean)`r`n"
+            }
+        }
+    } catch { }
+
+    # 4. Test Active Directory domain if joined (with parallel DC pings)
     try {
         $cs = $null
         try {
@@ -114,7 +142,7 @@ function Invoke-LocalDNSTest {
             if ($domainControllers.Count -gt 0) {
                 $text   += "   - Domain DNS Resolution: PASSED`r`n"
                 $success = $true
-                $color   = "Green"
+                if ($color -ne "DarkOrange") { $color = "Green" }
 
                 $dcTargets = @($domainControllers | ForEach-Object { $_.NameTarget } | Select-Object -Unique)
                 $dcPings   = @(Invoke-ParallelPing -Targets $dcTargets -Count 2 -TimeoutMs 1000 -CancelFlag $CancelFlag)
