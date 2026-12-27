@@ -1,4 +1,4 @@
-# NetDiag v16.2 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v16.3 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # Run directly from src/ during development, or build a single-file release with Build-NetDiag.ps1.
 

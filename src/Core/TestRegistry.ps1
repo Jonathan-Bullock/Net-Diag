@@ -1,8 +1,8 @@
-# NetDiag v16.2 - Central Test Registry
+# NetDiag v16.3 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
 # the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.2"
+$script:NetDiagVersion = "16.3"
 
 function Get-NetDiagTestRegistry {
     return @(

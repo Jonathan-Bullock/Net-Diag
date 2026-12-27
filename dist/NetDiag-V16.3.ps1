@@ -1,4 +1,4 @@
-# NetDiag v16.2 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v16.3 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # Run directly from src/ during development, or build a single-file release with Build-NetDiag.ps1.
 
@@ -350,11 +350,11 @@ function Invoke-ParallelTcpConnect {
 }
 
 # --- Source: src/Core/TestRegistry.ps1 ---
-# NetDiag v16.2 - Central Test Registry
+# NetDiag v16.3 - Central Test Registry
 # Single source of truth for test metadata, groupings, standalone build dependencies,
 # the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
 
-$script:NetDiagVersion = "16.2"
+$script:NetDiagVersion = "16.3"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -532,7 +532,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "16.2")
+    param([string]$Version = "16.3")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -551,7 +551,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "16.2")
+    param([string]$Version = "16.3")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -628,7 +628,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "16.2",
+        [string]$Version = "16.3",
         [string]$ScriptRoot = $null
     )
 
@@ -669,7 +669,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "16.2",
+        [string]$Version = "16.3",
         [string]$SourceExePath = $null
     )
 
@@ -2083,7 +2083,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/16.2"
+            $req.UserAgent = "NetDiag/16.3"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
