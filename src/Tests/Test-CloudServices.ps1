@@ -1,0 +1,85 @@
+# NetDiag v16.1 - Cloud Services Reachability Test (UI-free modular test)
+
+function Invoke-CloudServicesTest {
+    param([hashtable]$CancelFlag = $null)
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    $addresses = @(
+        [PSCustomObject]@{ Name = "Google Public DNS"; Target = "8.8.8.8" },
+        [PSCustomObject]@{ Name = "Cloudflare DNS";    Target = "1.1.1.1" },
+        [PSCustomObject]@{ Name = "Quad9 DNS";         Target = "9.9.9.9" },
+        [PSCustomObject]@{ Name = "OpenDNS";           Target = "208.67.222.222" },
+        [PSCustomObject]@{ Name = "Google.com";        Target = "google.com" },
+        [PSCustomObject]@{ Name = "Microsoft.com";     Target = "microsoft.com" },
+        [PSCustomObject]@{ Name = "Amazon.com";        Target = "amazon.com" },
+        [PSCustomObject]@{ Name = "Apple.com";         Target = "apple.com" },
+        [PSCustomObject]@{ Name = "Facebook.com";      Target = "facebook.com" },
+        [PSCustomObject]@{ Name = "X.com";             Target = "x.com" },
+        [PSCustomObject]@{ Name = "Wikipedia.org";     Target = "wikipedia.org" },
+        [PSCustomObject]@{ Name = "Github.com";        Target = "github.com" },
+        [PSCustomObject]@{ Name = "Bing.com";          Target = "bing.com" },
+        [PSCustomObject]@{ Name = "Cloudflare.com";    Target = "cloudflare.com" },
+        [PSCustomObject]@{ Name = "NTP Pool";          Target = "pool.ntp.org" }
+    )
+
+    # Fire all 15 pings concurrently (200ms timeout each)
+    $targets     = @($addresses | ForEach-Object { $_.Target })
+    $pingResults = @(Invoke-ParallelPing -Targets $targets -Count 1 -TimeoutMs 200 -CancelFlag $CancelFlag)
+
+    $successCount = 0
+    $failureCount = 0
+    $rows = New-Object System.Collections.ArrayList
+
+    for ($i = 0; $i -lt $addresses.Count; $i++) {
+        $item = $addresses[$i]
+        $pr   = $pingResults[$i]
+        if ($pr.Success) {
+            $successCount++
+        } else {
+            $failureCount++
+        }
+        [void]$rows.Add([PSCustomObject]@{
+            ServerName  = $item.Name
+            Status      = $pr.Status
+            Address     = if ($pr.Address) { $pr.Address } else { "-" }
+            "Time (ms)" = if ($null -ne $pr.RoundtripTime) { $pr.RoundtripTime } else { "-" }
+        })
+    }
+
+    $total       = $successCount + $failureCount
+    $failureRate = if ($total -gt 0) { [Math]::Round(($failureCount / $total) * 100, 2) } else { 100 }
+    $tableOutput = ($rows | Format-Table ServerName, Status, Address, "Time (ms)" -AutoSize | Out-String -Width 120).Trim()
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add(@{ Text = "Cloud Services Test (${elapsedSec}s):`r`n$tableOutput"; Color = "Black" })
+
+    if ($failureRate -gt 50) {
+        [void]$lines.Add(@{ Text = "High Failure Rate: $failureCount of $total failed"; Color = "Red" })
+        $passed = $false
+    } elseif ($failureRate -gt 2) {
+        [void]$lines.Add(@{ Text = "Moderate Failure Rate: $failureCount of $total failed"; Color = "DarkOrange" })
+        $passed = $true
+    } else {
+        [void]$lines.Add(@{ Text = "Normal Failure Rate ($failureCount of $total failed)"; Color = "Green" })
+        $passed = $true
+    }
+
+    return [PSCustomObject]@{
+        Name       = "Cloud Services"
+        Group      = "External"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            SuccessCount = $successCount
+            FailureCount = $failureCount
+            FailureRate  = $failureRate
+            Endpoints    = $rows.ToArray()
+        }
+        Lines      = $lines.ToArray()
+    }
+}
