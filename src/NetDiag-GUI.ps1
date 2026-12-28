@@ -1,4 +1,4 @@
-# NetDiag v17.10 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.11 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -1567,14 +1567,7 @@ function Start-SuiteRun {
     param([switch]$IncludeAdvanced)
 
     $selected = if ($IncludeAdvanced) {
-        $list = @($script:TestRegistry | Where-Object { $_.IncludeInAdvancedSuite })
-        # Only include Site Devices if user actually placed a netdiag-site.csv file
-        $siteCfg = Get-NetDiagSiteConfig
-        if ($siteCfg.Exists -and $siteCfg.CustomTargets.Count -gt 0) {
-            $siteEntry = $script:TestRegistry | Where-Object { $_.Id -eq "SiteTargets" } | Select-Object -First 1
-            if ($siteEntry) { $list += $siteEntry }
-        }
-        $list
+        @($script:TestRegistry | Where-Object { $_.IncludeInAdvancedSuite })
     } else {
         @($script:TestRegistry | Where-Object { $_.IncludeInRunAll })
     }
@@ -2259,7 +2252,7 @@ function Show-SiteConfigForm {
         $sn   = if ($script:SiteDlgName) { $script:SiteDlgName } else { "Site Devices" }
         $task = @{
             Name       = "Site Devices"
-            Group      = "Advanced"
+            Group      = "Beta"
             Command    = "Invoke-SiteTargetsTest"
             Parameters = @{ CustomTargets = $script:SiteDlgTargets; SiteName = $sn }
         }
@@ -2816,9 +2809,9 @@ $dhcpRenewItem.Add_Click({ Show-DHCPRenewStabilityDialog })
 $dhcpUtilsMenu.DropDownItems.Add($switchDhcpItem) | Out-Null
 $dhcpUtilsMenu.DropDownItems.Add($dhcpRenewItem)  | Out-Null
 
-# 1e. Optional Site Config submenu (Issue #8 - CSV format, verified-only discovery, zero-footprint unless saved)
+# 1e. Optional Site Devices CSV submenu (Issue #8 - moved under Beta Tests for field testing)
 $siteConfigMenu = New-Object System.Windows.Forms.ToolStripMenuItem
-$siteConfigMenu.Text = "Optional Site Config"
+$siteConfigMenu.Text = "Site Devices (CSV)"
 
 $configSiteItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $configSiteItem.Text        = "Configure && Run Site Devices (CSV)..."
@@ -2835,7 +2828,7 @@ $runSiteTestsItem.Add_Click({
         Show-SiteConfigForm
         return
     }
-    $task = @{ Name = "Site Devices"; Group = "Advanced"; Command = "Invoke-SiteTargetsTest" }
+    $task = @{ Name = "Site Devices"; Group = "Beta"; Command = "Invoke-SiteTargetsTest" }
     Start-DiagnosticRun `
         -RunTitle "Site Devices" `
         -Phases @(,@($task)) `
@@ -2961,6 +2954,7 @@ $betaLanSwitchItem.Add_Click({
 
 $betaTestsMenu.DropDownItems.Add($betaLldpItem)      | Out-Null
 $betaTestsMenu.DropDownItems.Add($betaLanSwitchItem) | Out-Null
+$betaTestsMenu.DropDownItems.Add($siteConfigMenu)    | Out-Null
 $betaTestsMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $betaTestsMenu.DropDownItems.Add($networkToolsMenu)  | Out-Null
 $betaTestsMenu.DropDownItems.Add($outageMonitorItem) | Out-Null
@@ -2969,7 +2963,6 @@ $advancedMenu.DropDownItems.Add($runAllAdvItem)       | Out-Null
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($individualTestsMenu) | Out-Null
 $advancedMenu.DropDownItems.Add($dhcpUtilsMenu)       | Out-Null
-$advancedMenu.DropDownItems.Add($siteConfigMenu)      | Out-Null
 if ($script:IsRunningAsAdmin) {
     $advancedMenu.DropDownItems.Add($betaTestsMenu)   | Out-Null
 }

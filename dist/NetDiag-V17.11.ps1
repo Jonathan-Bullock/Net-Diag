@@ -1,4 +1,4 @@
-﻿# NetDiag v17.10 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.11 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -476,7 +476,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.10"
+$script:NetDiagVersion = "17.11"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -736,20 +736,6 @@ function Get-NetDiagTestRegistry {
             Description            = "Logs DHCP server IP/MAC to a baseline file and alerts if the DHCP server MAC changes."
         },
         [PSCustomObject]@{
-            Id                     = "SiteTargets"
-            Name                   = "Site Devices"
-            Group                  = "Advanced"
-            Tier                   = "Advanced"
-            Phase                  = 3
-            Command                = "Invoke-SiteTargetsTest"
-            File                   = "Test-SiteTargets.ps1"
-            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
-            IncludeInRunAll        = $false
-            IncludeInAdvancedSuite = $false
-            IncludeInIndividual    = $true
-            Description            = "Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
-        },
-        [PSCustomObject]@{
             Id                     = "ExternalPortScan"
             Name                   = "External Port Scan"
             Group                  = "Advanced"
@@ -793,6 +779,20 @@ function Get-NetDiagTestRegistry {
             IncludeInIndividual    = $false
             Description            = "[BETA] Fast LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
         },
+        [PSCustomObject]@{
+            Id                     = "SiteTargets"
+            Name                   = "Site Devices"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-SiteTargetsTest"
+            File                   = "Test-SiteTargets.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA] Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
+        },
 
         # ---------------- Utility ----------------
         [PSCustomObject]@{
@@ -818,7 +818,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.10")
+    param([string]$Version = "17.11")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -837,7 +837,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.10")
+    param([string]$Version = "17.11")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -914,7 +914,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.10",
+        [string]$Version = "17.11",
         [string]$ScriptRoot = $null
     )
 
@@ -955,7 +955,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.10",
+        [string]$Version = "17.11",
         [string]$SourceExePath = $null
     )
 
@@ -3118,7 +3118,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.10"
+            $req.UserAgent = "NetDiag/17.11"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3612,7 +3612,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.10`r`n" +
+                "User-Agent: NetDiag/17.11`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -4302,183 +4302,6 @@ function Invoke-DHCPServerTrackerTest {
         Data       = [PSCustomObject]@{
             BaselinePath = $BaselinePath
             Servers      = $results.ToArray()
-        }
-        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
-    }
-}
-
-# --- Source: src/Tests/Test-SiteTargets.ps1 ---
-# NetDiag v17.3 - Site-Specific Device & Service Check (Issue #8)
-# Reads targets from netdiag-site.csv (Name,Host,Port) or in-memory CustomTargets and tests ICMP ping + optional TCP port in parallel.
-
-function Invoke-SiteTargetsTest {
-    param(
-        [string]$ConfigPath = $null,
-        [object[]]$CustomTargets = $null,
-        [string]$SiteName = $null,
-        [hashtable]$Context = $null,
-        [hashtable]$CancelFlag = $null
-    )
-
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-
-    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.csv
-    $siteCfg = $null
-    if ($CustomTargets -and $CustomTargets.Count -gt 0) {
-        $siteCfg = [PSCustomObject]@{
-            ConfigPath    = "(In-Memory / Portable)"
-            Exists        = $true
-            SiteName      = if ($SiteName) { $SiteName } else { "Site Devices" }
-            CustomTargets = @($CustomTargets)
-            LoadError     = $null
-        }
-    } elseif (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
-        $siteCfg = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
-    } else {
-        $candidatePaths = @()
-        if ($ConfigPath) { $candidatePaths += $ConfigPath }
-        $candidatePaths += @(
-            (Join-Path (Get-Location).Path "netdiag-site.csv"),
-            (Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.csv"),
-            (Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.csv")
-        )
-        $found = $candidatePaths | Where-Object { $_ -and (Test-Path -Path $_) } | Select-Object -First 1
-        if ($found) {
-            try {
-                $rawLines = @(Get-Content -Path $found -ErrorAction Stop | Where-Object {
-                    -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith("#")
-                })
-                $parsedTargets = New-Object System.Collections.ArrayList
-                if ($rawLines.Count -gt 0) {
-                    foreach ($r in @($rawLines | ConvertFrom-Csv)) {
-                        $hVal = if ($r.PSObject.Properties["Host"] -and $r.Host) { $r.Host.ToString().Trim() } elseif ($r.PSObject.Properties["IP"] -and $r.IP) { $r.IP.ToString().Trim() } else { "" }
-                        if ([string]::IsNullOrWhiteSpace($hVal)) { continue }
-                        $nVal = if ($r.PSObject.Properties["Name"] -and -not [string]::IsNullOrWhiteSpace("$($r.Name)")) { $r.Name.ToString().Trim() } else { $hVal }
-                        $pVal = 0
-                        if ($r.PSObject.Properties["Port"] -and -not [string]::IsNullOrWhiteSpace("$($r.Port)")) {
-                            $tmpP = 0
-                            if ([int]::TryParse($r.Port.ToString().Trim(), [ref]$tmpP) -and $tmpP -ge 0 -and $tmpP -le 65535) { $pVal = $tmpP }
-                        }
-                        [void]$parsedTargets.Add([PSCustomObject]@{ Name = $nVal; Host = $hVal; Port = $pVal })
-                    }
-                }
-                $baseName = [System.IO.Path]::GetFileNameWithoutExtension($found)
-                $siteLbl  = if ($baseName -and $baseName -ne "netdiag-site") { $baseName } else { "Site Devices" }
-                $siteCfg = [PSCustomObject]@{
-                    ConfigPath    = $found
-                    Exists        = $true
-                    SiteName      = $siteLbl
-                    CustomTargets = $parsedTargets.ToArray()
-                    LoadError     = $null
-                }
-            } catch {
-                $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $_.Exception.Message }
-            }
-        } else {
-            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $null }
-        }
-    }
-
-    if ($siteCfg.LoadError) {
-        $sw.Stop()
-        return [PSCustomObject]@{
-            Name       = "Site Devices"
-            Group      = "GateWay"
-            Passed     = $false
-            Skipped    = $false
-            DurationMs = [int]$sw.ElapsedMilliseconds
-            Data       = $siteCfg
-            Lines      = @(@{ Text = "Site Devices Test: FAILED`r`n - Invalid CSV in $($siteCfg.ConfigPath): $($siteCfg.LoadError)"; Color = "Red" })
-        }
-    }
-
-    $targets = @($siteCfg.CustomTargets | Where-Object { $_.Host })
-    if ($targets.Count -eq 0) {
-        $sw.Stop()
-        return [PSCustomObject]@{
-            Name       = "Site Devices"
-            Group      = "GateWay"
-            Passed     = $false
-            Skipped    = $true
-            DurationMs = [int]$sw.ElapsedMilliseconds
-            Data       = $siteCfg
-            Lines      = @(@{
-                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Optional Site Config -> Configure & Run Site Devices..."
-                Color = "Black"
-            })
-        }
-    }
-
-    $text = "Site Devices Test ($($siteCfg.SiteName)):`r`n"
-
-    # Parallel ICMP ping for all configured hosts
-    $hosts       = @($targets | ForEach-Object { $_.Host } | Select-Object -Unique)
-    $pingResults = @(Invoke-ParallelPing -Targets $hosts -Count 2 -TimeoutMs 1000 -CancelFlag $CancelFlag)
-    $pingLookup  = @{}
-    foreach ($pr in $pingResults) { $pingLookup[$pr.Target] = $pr }
-
-    # Parallel TCP connect for targets that also specify a Port > 0
-    $tcpTargets = @($targets | Where-Object { $_.Port -and [int]$_.Port -gt 0 } | ForEach-Object {
-        @{ Name = "$($_.Name)"; Host = "$($_.Host)"; Port = [int]$_.Port }
-    })
-    $tcpLookup = @{}
-    if ($tcpTargets.Count -gt 0) {
-        $tcpResults = @(Invoke-ParallelTcpConnect -Targets $tcpTargets -TimeoutMs 2500 -CancelFlag $CancelFlag)
-        foreach ($tr in $tcpResults) {
-            $tcpLookup["$($tr.Host):$($tr.Port)"] = $tr
-        }
-    }
-
-    $passCount = 0
-    $failCount = 0
-    $rows      = New-Object System.Collections.ArrayList
-
-    foreach ($t in $targets) {
-        $pr = $pingLookup[$t.Host]
-        $pingOk = ($null -ne $pr -and $pr.Success)
-        $hasPort = ($t.Port -and [int]$t.Port -gt 0)
-        $portOk  = $true
-        $portLabel = "-"
-
-        if ($hasPort) {
-            $tr = $tcpLookup["$($t.Host):$([int]$t.Port)"]
-            $portOk = ($null -ne $tr -and $tr.Connected)
-            $portLabel = if ($portOk) { "$($t.Port) OPEN ($($tr.RoundtripMs)ms)" } else { "$($t.Port) CLOSED" }
-        }
-
-        $targetOk = if ($hasPort) { ($pingOk -or $portOk) -and $portOk } else { $pingOk }
-        if ($targetOk) { $passCount++ } else { $failCount++ }
-
-        [void]$rows.Add([PSCustomObject]@{
-            Device = if ($t.Name) { $t.Name } else { $t.Host }
-            Host   = $t.Host
-            Ping   = if ($pingOk) { "PASS ($($pr.RoundtripTime)ms)" } else { "FAIL" }
-            Port   = $portLabel
-            Result = if ($targetOk) { "PASSED" } else { "FAILED" }
-        })
-    }
-
-    $table = ($rows | Format-Table Device, Host, Ping, Port, Result -AutoSize | Out-String -Width 120).Trim()
-    $text += "$table`r`n"
-    $text += "Config: $($siteCfg.ConfigPath) ($passCount of $($targets.Count) reachable)`r`n"
-
-    $sw.Stop()
-    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
-    $text = $text -replace "^Site Devices Test", "Site Devices Test (${elapsedSec}s) -"
-
-    $passed = ($failCount -eq 0 -and $passCount -gt 0)
-    $color  = if ($passed) { "Green" } elseif ($passCount -gt 0) { "DarkOrange" } else { "Red" }
-
-    return [PSCustomObject]@{
-        Name       = "Site Devices"
-        Group      = "GateWay"
-        Passed     = $passed
-        Skipped    = $false
-        DurationMs = [int]$sw.ElapsedMilliseconds
-        Data       = [PSCustomObject]@{
-            SiteName   = $siteCfg.SiteName
-            ConfigPath = $siteCfg.ConfigPath
-            Targets    = $rows.ToArray()
         }
         Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
@@ -5651,6 +5474,183 @@ function Invoke-LANSwitchDiscoveryTest {
             @{ Text = "LAN Switch & Network Gear Discovery (${elapsedSec}s) [BETA]:"; Color = "DarkOrange"; Bold = $true },
             @{ Text = " - No switches or known network gear detected on the local subnet(s) (ARP entries: $arpTotal)."; Color = "DarkOrange" }
         )
+    }
+}
+
+# --- Source: src/Tests/Test-SiteTargets.ps1 ---
+# NetDiag v17.3 - Site-Specific Device & Service Check (Issue #8)
+# Reads targets from netdiag-site.csv (Name,Host,Port) or in-memory CustomTargets and tests ICMP ping + optional TCP port in parallel.
+
+function Invoke-SiteTargetsTest {
+    param(
+        [string]$ConfigPath = $null,
+        [object[]]$CustomTargets = $null,
+        [string]$SiteName = $null,
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.csv
+    $siteCfg = $null
+    if ($CustomTargets -and $CustomTargets.Count -gt 0) {
+        $siteCfg = [PSCustomObject]@{
+            ConfigPath    = "(In-Memory / Portable)"
+            Exists        = $true
+            SiteName      = if ($SiteName) { $SiteName } else { "Site Devices" }
+            CustomTargets = @($CustomTargets)
+            LoadError     = $null
+        }
+    } elseif (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+        $siteCfg = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
+    } else {
+        $candidatePaths = @()
+        if ($ConfigPath) { $candidatePaths += $ConfigPath }
+        $candidatePaths += @(
+            (Join-Path (Get-Location).Path "netdiag-site.csv"),
+            (Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.csv"),
+            (Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.csv")
+        )
+        $found = $candidatePaths | Where-Object { $_ -and (Test-Path -Path $_) } | Select-Object -First 1
+        if ($found) {
+            try {
+                $rawLines = @(Get-Content -Path $found -ErrorAction Stop | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith("#")
+                })
+                $parsedTargets = New-Object System.Collections.ArrayList
+                if ($rawLines.Count -gt 0) {
+                    foreach ($r in @($rawLines | ConvertFrom-Csv)) {
+                        $hVal = if ($r.PSObject.Properties["Host"] -and $r.Host) { $r.Host.ToString().Trim() } elseif ($r.PSObject.Properties["IP"] -and $r.IP) { $r.IP.ToString().Trim() } else { "" }
+                        if ([string]::IsNullOrWhiteSpace($hVal)) { continue }
+                        $nVal = if ($r.PSObject.Properties["Name"] -and -not [string]::IsNullOrWhiteSpace("$($r.Name)")) { $r.Name.ToString().Trim() } else { $hVal }
+                        $pVal = 0
+                        if ($r.PSObject.Properties["Port"] -and -not [string]::IsNullOrWhiteSpace("$($r.Port)")) {
+                            $tmpP = 0
+                            if ([int]::TryParse($r.Port.ToString().Trim(), [ref]$tmpP) -and $tmpP -ge 0 -and $tmpP -le 65535) { $pVal = $tmpP }
+                        }
+                        [void]$parsedTargets.Add([PSCustomObject]@{ Name = $nVal; Host = $hVal; Port = $pVal })
+                    }
+                }
+                $baseName = [System.IO.Path]::GetFileNameWithoutExtension($found)
+                $siteLbl  = if ($baseName -and $baseName -ne "netdiag-site") { $baseName } else { "Site Devices" }
+                $siteCfg = [PSCustomObject]@{
+                    ConfigPath    = $found
+                    Exists        = $true
+                    SiteName      = $siteLbl
+                    CustomTargets = $parsedTargets.ToArray()
+                    LoadError     = $null
+                }
+            } catch {
+                $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $_.Exception.Message }
+            }
+        } else {
+            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $null }
+        }
+    }
+
+    if ($siteCfg.LoadError) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Site Devices"
+            Group      = "Beta"
+            Passed     = $false
+            Skipped    = $false
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $siteCfg
+            Lines      = @(@{ Text = "Site Devices Test: FAILED`r`n - Invalid CSV in $($siteCfg.ConfigPath): $($siteCfg.LoadError)"; Color = "Red" })
+        }
+    }
+
+    $targets = @($siteCfg.CustomTargets | Where-Object { $_.Host })
+    if ($targets.Count -eq 0) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Site Devices"
+            Group      = "Beta"
+            Passed     = $false
+            Skipped    = $true
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $siteCfg
+            Lines      = @(@{
+                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Beta Tests (Admin) -> Site Devices (CSV) -> Configure & Run Site Devices..."
+                Color = "Black"
+            })
+        }
+    }
+
+    $text = "Site Devices Test ($($siteCfg.SiteName)):`r`n"
+
+    # Parallel ICMP ping for all configured hosts
+    $hosts       = @($targets | ForEach-Object { $_.Host } | Select-Object -Unique)
+    $pingResults = @(Invoke-ParallelPing -Targets $hosts -Count 2 -TimeoutMs 1000 -CancelFlag $CancelFlag)
+    $pingLookup  = @{}
+    foreach ($pr in $pingResults) { $pingLookup[$pr.Target] = $pr }
+
+    # Parallel TCP connect for targets that also specify a Port > 0
+    $tcpTargets = @($targets | Where-Object { $_.Port -and [int]$_.Port -gt 0 } | ForEach-Object {
+        @{ Name = "$($_.Name)"; Host = "$($_.Host)"; Port = [int]$_.Port }
+    })
+    $tcpLookup = @{}
+    if ($tcpTargets.Count -gt 0) {
+        $tcpResults = @(Invoke-ParallelTcpConnect -Targets $tcpTargets -TimeoutMs 2500 -CancelFlag $CancelFlag)
+        foreach ($tr in $tcpResults) {
+            $tcpLookup["$($tr.Host):$($tr.Port)"] = $tr
+        }
+    }
+
+    $passCount = 0
+    $failCount = 0
+    $rows      = New-Object System.Collections.ArrayList
+
+    foreach ($t in $targets) {
+        $pr = $pingLookup[$t.Host]
+        $pingOk = ($null -ne $pr -and $pr.Success)
+        $hasPort = ($t.Port -and [int]$t.Port -gt 0)
+        $portOk  = $true
+        $portLabel = "-"
+
+        if ($hasPort) {
+            $tr = $tcpLookup["$($t.Host):$([int]$t.Port)"]
+            $portOk = ($null -ne $tr -and $tr.Connected)
+            $portLabel = if ($portOk) { "$($t.Port) OPEN ($($tr.RoundtripMs)ms)" } else { "$($t.Port) CLOSED" }
+        }
+
+        $targetOk = if ($hasPort) { ($pingOk -or $portOk) -and $portOk } else { $pingOk }
+        if ($targetOk) { $passCount++ } else { $failCount++ }
+
+        [void]$rows.Add([PSCustomObject]@{
+            Device = if ($t.Name) { $t.Name } else { $t.Host }
+            Host   = $t.Host
+            Ping   = if ($pingOk) { "PASS ($($pr.RoundtripTime)ms)" } else { "FAIL" }
+            Port   = $portLabel
+            Result = if ($targetOk) { "PASSED" } else { "FAILED" }
+        })
+    }
+
+    $table = ($rows | Format-Table Device, Host, Ping, Port, Result -AutoSize | Out-String -Width 120).Trim()
+    $text += "$table`r`n"
+    $text += "Config: $($siteCfg.ConfigPath) ($passCount of $($targets.Count) reachable)`r`n"
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+    $text = $text -replace "^Site Devices Test", "Site Devices Test (${elapsedSec}s) -"
+
+    $passed = ($failCount -eq 0 -and $passCount -gt 0)
+    $color  = if ($passed) { "Green" } elseif ($passCount -gt 0) { "DarkOrange" } else { "Red" }
+
+    return [PSCustomObject]@{
+        Name       = "Site Devices"
+        Group      = "Beta"
+        Passed     = $passed
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            SiteName   = $siteCfg.SiteName
+            ConfigPath = $siteCfg.ConfigPath
+            Targets    = $rows.ToArray()
+        }
+        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
     }
 }
 
@@ -7244,14 +7244,7 @@ function Start-SuiteRun {
     param([switch]$IncludeAdvanced)
 
     $selected = if ($IncludeAdvanced) {
-        $list = @($script:TestRegistry | Where-Object { $_.IncludeInAdvancedSuite })
-        # Only include Site Devices if user actually placed a netdiag-site.csv file
-        $siteCfg = Get-NetDiagSiteConfig
-        if ($siteCfg.Exists -and $siteCfg.CustomTargets.Count -gt 0) {
-            $siteEntry = $script:TestRegistry | Where-Object { $_.Id -eq "SiteTargets" } | Select-Object -First 1
-            if ($siteEntry) { $list += $siteEntry }
-        }
-        $list
+        @($script:TestRegistry | Where-Object { $_.IncludeInAdvancedSuite })
     } else {
         @($script:TestRegistry | Where-Object { $_.IncludeInRunAll })
     }
@@ -7936,7 +7929,7 @@ function Show-SiteConfigForm {
         $sn   = if ($script:SiteDlgName) { $script:SiteDlgName } else { "Site Devices" }
         $task = @{
             Name       = "Site Devices"
-            Group      = "Advanced"
+            Group      = "Beta"
             Command    = "Invoke-SiteTargetsTest"
             Parameters = @{ CustomTargets = $script:SiteDlgTargets; SiteName = $sn }
         }
@@ -8493,9 +8486,9 @@ $dhcpRenewItem.Add_Click({ Show-DHCPRenewStabilityDialog })
 $dhcpUtilsMenu.DropDownItems.Add($switchDhcpItem) | Out-Null
 $dhcpUtilsMenu.DropDownItems.Add($dhcpRenewItem)  | Out-Null
 
-# 1e. Optional Site Config submenu (Issue #8 - CSV format, verified-only discovery, zero-footprint unless saved)
+# 1e. Optional Site Devices CSV submenu (Issue #8 - moved under Beta Tests for field testing)
 $siteConfigMenu = New-Object System.Windows.Forms.ToolStripMenuItem
-$siteConfigMenu.Text = "Optional Site Config"
+$siteConfigMenu.Text = "Site Devices (CSV)"
 
 $configSiteItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $configSiteItem.Text        = "Configure && Run Site Devices (CSV)..."
@@ -8512,7 +8505,7 @@ $runSiteTestsItem.Add_Click({
         Show-SiteConfigForm
         return
     }
-    $task = @{ Name = "Site Devices"; Group = "Advanced"; Command = "Invoke-SiteTargetsTest" }
+    $task = @{ Name = "Site Devices"; Group = "Beta"; Command = "Invoke-SiteTargetsTest" }
     Start-DiagnosticRun `
         -RunTitle "Site Devices" `
         -Phases @(,@($task)) `
@@ -8638,6 +8631,7 @@ $betaLanSwitchItem.Add_Click({
 
 $betaTestsMenu.DropDownItems.Add($betaLldpItem)      | Out-Null
 $betaTestsMenu.DropDownItems.Add($betaLanSwitchItem) | Out-Null
+$betaTestsMenu.DropDownItems.Add($siteConfigMenu)    | Out-Null
 $betaTestsMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $betaTestsMenu.DropDownItems.Add($networkToolsMenu)  | Out-Null
 $betaTestsMenu.DropDownItems.Add($outageMonitorItem) | Out-Null
@@ -8646,7 +8640,6 @@ $advancedMenu.DropDownItems.Add($runAllAdvItem)       | Out-Null
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($individualTestsMenu) | Out-Null
 $advancedMenu.DropDownItems.Add($dhcpUtilsMenu)       | Out-Null
-$advancedMenu.DropDownItems.Add($siteConfigMenu)      | Out-Null
 if ($script:IsRunningAsAdmin) {
     $advancedMenu.DropDownItems.Add($betaTestsMenu)   | Out-Null
 }
