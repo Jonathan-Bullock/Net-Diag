@@ -68,6 +68,7 @@ function Invoke-NetDiagSuite {
         "Get-NetDiagDataDirectory",
         "Get-NetDiagSiteConfigPath",
         "Get-NetDiagDefaultSiteConfig",
+        "Import-NetDiagSiteCsv",
         "Get-NetDiagSiteConfig",
         "Get-StaticNetworkAdapters",
         "Invoke-DHCPRenewConsistencyTest"
@@ -142,6 +143,7 @@ Export-ModuleMember -Function @(
     "Get-NetDiagDataDirectory",
     "Get-NetDiagSiteConfigPath",
     "Get-NetDiagDefaultSiteConfig",
+    "Import-NetDiagSiteCsv",
     "Get-NetDiagSiteConfig",
     "Get-DiscoveredSiteTargets",
     "Save-NetDiagSiteConfig",
