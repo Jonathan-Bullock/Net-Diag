@@ -8,6 +8,11 @@ function Get-StaticNetworkAdapters {
     try {
         $adapters = @(Get-NetAdapter -ErrorAction Stop)
         foreach ($ad in $adapters) {
+            # Skip host-side virtual switches (Hyper-V vEthernet, WSL, Docker, VMnet, VirtualBox Host-Only)
+            # so Switch-to-DHCP never clears expected Hyper-V/WSL NAT switch IPs.
+            if ($ad.Name -match '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') { continue }
+            if ($ad.InterfaceDescription -match 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback|Windows Sandbox') { continue }
+
             $manualIps = @(Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
                 Where-Object { $_.PrefixOrigin -eq "Manual" -or $_.SuffixOrigin -eq "Manual" })
             $ipIface = Get-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue

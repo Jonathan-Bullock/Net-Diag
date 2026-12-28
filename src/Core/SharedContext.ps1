@@ -22,6 +22,7 @@ function New-NetDiagSharedContext {
                 LinkSpeed            = $ad.LinkSpeed
                 ifIndex              = [int]$ad.ifIndex
                 InterfaceDescription = $ad.InterfaceDescription
+                Virtual              = [bool]$ad.Virtual
                 MediaConnectionState = if ($ad.MediaConnectionState) { $ad.MediaConnectionState.ToString() } else { "" }
                 SystemName           = $ad.SystemName
             }

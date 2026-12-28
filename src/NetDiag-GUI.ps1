@@ -1,4 +1,4 @@
-# NetDiag v17.3 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.4 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
