@@ -12,7 +12,7 @@
     .\Build-NetDiag.ps1 -CompileExe
 #>
 param(
-    [string]$Version = "17.0",
+    [string]$Version = "17.1",
     [switch]$CompileExe,
     [string]$OutputDir = ""
 )

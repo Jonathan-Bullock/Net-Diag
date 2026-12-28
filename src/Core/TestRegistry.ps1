@@ -1,8 +1,8 @@
-# NetDiag v17.0 - Central Test Registry
+# NetDiag v17.1 - Central Test Registry
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
-# the Live Status & Individual Tests drawer, and the floating Pop-Out Individual Tests window.
+# the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.0"
+$script:NetDiagVersion = "17.1"
 
 function Get-NetDiagTestRegistry {
     return @(

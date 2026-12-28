@@ -110,29 +110,113 @@ function Get-NetDiagSiteConfig {
     }
 }
 
-function Initialize-NetDiagSiteConfigFile {
-    param([string]$ConfigPath = $null)
+function Get-DiscoveredSiteTargets {
+    $discovered = New-Object System.Collections.ArrayList
+    $seenHosts  = New-Object System.Collections.Generic.HashSet[string]
+
+    # 1. Default Gateway(s) (Priority 1)
+    try {
+        $gateways = @((Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+        $gwIdx = 1
+        foreach ($gw in $gateways) {
+            if ($seenHosts.Add($gw)) {
+                $label = if ($gwIdx -eq 1) { "Primary Gateway" } else { "Gateway $gwIdx" }
+                [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $gw; Port = 443 })
+                $gwIdx++
+            }
+        }
+    } catch { }
+
+    # 2. Local Interface DNS Servers (Priority 2; skip Windows IPv6 placeholders & loopback)
+    try {
+        $ipCfgs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq "Up" })
+        $dnsIdx = 1
+        foreach ($ic in $ipCfgs) {
+            if ($ic.DNSServer -and $ic.DNSServer.ServerAddresses) {
+                foreach ($srv in $ic.DNSServer.ServerAddresses) {
+                    if ([string]::IsNullOrWhiteSpace($srv)) { continue }
+                    if ($srv -match '^fec0:0:0:ffff::[123]$' -or $srv -eq "::1" -or $srv -like "127.*") { continue }
+                    if ($seenHosts.Add($srv)) {
+                        $label = if ($dnsIdx -eq 1) { "Primary DNS ($($ic.InterfaceAlias))" } else { "DNS Server $dnsIdx" }
+                        [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $srv; Port = 53 })
+                        $dnsIdx++
+                    }
+                }
+            }
+        }
+    } catch { }
+
+    # 3. Active Directory Domain Controllers if domain-joined (Priority 3)
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs -and $cs.Domain -and $cs.Domain -ne "WORKGROUP") {
+            $dcs = @(Resolve-DnsName -Name $cs.Domain -Type SRV -QuickTimeout -ErrorAction SilentlyContinue |
+                Where-Object { $_.NameTarget } | Select-Object -ExpandProperty NameTarget -Unique | Select-Object -First 3)
+            $dcIdx = 1
+            foreach ($dc in $dcs) {
+                if ($seenHosts.Add($dc)) {
+                    [void]$discovered.Add([PSCustomObject]@{ Name = "Domain Controller $dcIdx"; Host = $dc; Port = 389 })
+                    $dcIdx++
+                }
+            }
+        }
+    } catch { }
+
+    # 4. DHCP Server(s) if distinct from Gateway/DNS (Priority 4)
+    try {
+        $dhcpNics = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPEnabled -and $_.DHCPEnabled -and $_.DHCPServer -and $_.DHCPServer -ne "255.255.255.255" })
+        foreach ($nic in $dhcpNics) {
+            if ($seenHosts.Add($nic.DHCPServer)) {
+                [void]$discovered.Add([PSCustomObject]@{ Name = "DHCP Server"; Host = $nic.DHCPServer; Port = 0 })
+            }
+        }
+    } catch { }
+
+    return $discovered.ToArray()
+}
+
+function Save-NetDiagSiteConfig {
+    param(
+        [string]$SiteName = "Office Site",
+        [object[]]$CustomTargets = @(),
+        [int[]]$ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443),
+        [string]$VoipSipServer = "",
+        [string]$DhcpBaselinePath = "",
+        [string]$ConfigPath = $null
+    )
 
     $existing   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
     $targetPath = if ($existing) { $existing } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json" }
 
-    if (-not (Test-Path -Path $targetPath)) {
-        $dir = Split-Path -Path $targetPath -Parent
-        if ($dir -and -not (Test-Path -Path $dir)) {
-            New-Item -Path $dir -ItemType Directory -Force | Out-Null
-        }
-        $template = [PSCustomObject]@{
-            SiteName          = "Office Site"
-            CustomTargets     = @(
-                [PSCustomObject]@{ Name = "Local Router";    Host = "192.168.1.1"; Port = 443 },
-                [PSCustomObject]@{ Name = "Internal Server"; Host = "192.168.1.10"; Port = 445 }
-            )
-            ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
-            VoipSipServer     = ""
-            DhcpBaselinePath  = ""
-        }
-        $json = $template | ConvertTo-Json -Depth 4
-        Set-Content -Path $targetPath -Value $json -Encoding UTF8
+    $dir = Split-Path -Path $targetPath -Parent
+    if ($dir -and -not (Test-Path -Path $dir)) {
+        New-Item -Path $dir -ItemType Directory -Force | Out-Null
     }
+
+    $obj = [PSCustomObject]@{
+        SiteName          = $SiteName
+        CustomTargets     = @($CustomTargets)
+        ExternalScanPorts = @($ExternalScanPorts)
+        VoipSipServer     = $VoipSipServer
+        DhcpBaselinePath  = $DhcpBaselinePath
+    }
+    Set-Content -Path $targetPath -Value ($obj | ConvertTo-Json -Depth 5) -Encoding UTF8
     return $targetPath
+}
+
+function Initialize-NetDiagSiteConfigFile {
+    param([string]$ConfigPath = $null)
+
+    $existing = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    if ($existing -and (Test-Path -Path $existing)) {
+        return $existing
+    }
+
+    $discovered = @(Get-DiscoveredSiteTargets)
+    if ($discovered.Count -eq 0) {
+        $discovered = @([PSCustomObject]@{ Name = "Local Router"; Host = "192.168.1.1"; Port = 443 })
+    }
+    return (Save-NetDiagSiteConfig -SiteName "Office Site" -CustomTargets $discovered -ConfigPath $ConfigPath)
 }

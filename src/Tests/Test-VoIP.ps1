@@ -182,11 +182,16 @@ function Invoke-VoIPTest {
 
     # ------------------------------------------------------------------
     # 2. SIP ALG ("SIP Doctoring") Probe over UDP 5060 (RFC 3261/3581)
+    #    Resolves _sip._udp.<domain> SRV records first so public SIP
+    #    platforms (Linphone, SIP2SIP, iptel.org, sip5060.net) and
+    #    custom enterprise SIP domains route to their real SIP proxy.
     # ------------------------------------------------------------------
     $sipTargets = New-Object System.Collections.ArrayList
     if ($SipServer) { [void]$sipTargets.Add($SipServer) }
     [void]$sipTargets.Add("sip.linphone.org")
     [void]$sipTargets.Add("sip2sip.info")
+    [void]$sipTargets.Add("iptel.org")
+    [void]$sipTargets.Add("sip5060.net")
 
     $sipAlgStatus = "Inconclusive"
     $sipAlgDetail = ""
@@ -194,11 +199,22 @@ function Invoke-VoIPTest {
     $sentinelIp   = if ($localIp) { $localIp } else { "10.254.254.1" }
 
     $text += " - SIP ALG / SIP Doctoring Check (UDP 5060 OPTIONS):`r`n"
-    foreach ($sipHost in ($sipTargets | Select-Object -Unique)) {
+    foreach ($sipDomain in ($sipTargets | Select-Object -Unique)) {
         if ($CancelFlag -and $CancelFlag.Cancelled) { break }
         $sipUdp = $null
         try {
-            $sipIps = @([System.Net.Dns]::GetHostAddresses($sipHost) |
+            $targetHost = $sipDomain
+            $targetPort = 5060
+            try {
+                $srv = Resolve-DnsName -Name "_sip._udp.$sipDomain" -Type SRV -QuickTimeout -ErrorAction SilentlyContinue |
+                    Where-Object { $_.NameTarget } | Sort-Object Priority | Select-Object -First 1
+                if ($srv) {
+                    $targetHost = $srv.NameTarget
+                    if ($srv.Port -gt 0) { $targetPort = [int]$srv.Port }
+                }
+            } catch { }
+
+            $sipIps = @([System.Net.Dns]::GetHostAddresses($targetHost) |
                 Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork })
             if ($sipIps.Count -eq 0) { continue }
 
@@ -210,42 +226,42 @@ function Invoke-VoIPTest {
             $tag    = ([Guid]::NewGuid().ToString("N").Substring(0, 8))
 
             $sipMsg = (
-                "OPTIONS sip:ping@$sipHost SIP/2.0`r`n" +
+                "OPTIONS sip:ping@$sipDomain SIP/2.0`r`n" +
                 "Via: SIP/2.0/UDP ${sentinelIp}:${sipLocalPort};branch=${branch};rport`r`n" +
                 "From: <sip:netdiag@${sentinelIp}>;tag=${tag}`r`n" +
-                "To: <sip:ping@${sipHost}>`r`n" +
+                "To: <sip:ping@${sipDomain}>`r`n" +
                 "Call-ID: ${callId}`r`n" +
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.0`r`n" +
+                "User-Agent: NetDiag/17.1`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
-            $ep    = New-Object System.Net.IPEndPoint($sipIps[0], 5060)
+            $ep    = New-Object System.Net.IPEndPoint($sipIps[0], $targetPort)
             [void]$sipUdp.Send($bytes, $bytes.Length, $ep)
 
             $rxEp  = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
             $rxBuf = $sipUdp.Receive([ref]$rxEp)
             if ($rxBuf -and $rxBuf.Length -gt 0) {
                 $rxText = [System.Text.Encoding]::ASCII.GetString($rxBuf)
-                $sipRepliedBy = $sipHost
+                $sipRepliedBy = "${sipDomain} (${targetHost}:${targetPort})"
                 $viaMatch = [regex]::Match($rxText, '(?im)^Via:\s*SIP/2\.0/UDP\s+([^\s;]+)')
                 if ($viaMatch.Success) {
-                    $echoSentBy = $viaMatch.Groups[1].Value.Trim()
+                    $echoSentBy     = $viaMatch.Groups[1].Value.Trim()
                     $expectedSentBy = "${sentinelIp}:${sipLocalPort}"
-                    $echoHost = ($echoSentBy -split ':')[0]
+                    $echoHost       = ($echoSentBy -split ':')[0]
 
                     if ($echoHost -ne $sentinelIp) {
                         $sipAlgStatus = "Detected"
                         $hasWarning   = $true
                         $sipAlgDetail = "Sent Via '$expectedSentBy' -> Echoed Via '$echoSentBy' (header rewritten by router/firewall!)"
-                        $text += "   - WARNING: SIP ALG / SIP Doctoring DETECTED via $sipHost!`r`n"
+                        $text += "   - WARNING: SIP ALG / SIP Doctoring DETECTED via $sipRepliedBy!`r`n"
                         $text += "     $sipAlgDetail`r`n"
                         $text += "     Recommendation: Disable SIP ALG on the router/firewall or use SIP over TLS (TCP 5061).`r`n"
                     } else {
                         $sipAlgStatus = "NotDetected"
-                        $sipAlgDetail = "Via header preserved intact ('$echoSentBy') via $sipHost"
+                        $sipAlgDetail = "Via header preserved intact ('$echoSentBy') via $sipRepliedBy"
                         $text += "   - Result: PASSED - SIP ALG NOT detected ($sipAlgDetail)`r`n"
                     }
                     break
