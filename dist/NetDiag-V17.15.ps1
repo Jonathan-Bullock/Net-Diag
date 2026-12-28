@@ -1,4 +1,4 @@
-﻿# NetDiag v17.14 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.15 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -476,7 +476,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.14"
+$script:NetDiagVersion = "17.15"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -508,6 +508,20 @@ function Get-NetDiagTestRegistry {
             IncludeInAdvancedSuite = $true
             IncludeInIndividual    = $true
             Description            = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
+        },
+        [PSCustomObject]@{
+            Id                     = "NetworkEventLogs"
+            Name                   = "Network Event Logs"
+            Group                  = "Data Link"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-NetworkEventLogsTest"
+            File                   = "Test-NetworkEventLogs.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Scans Windows event logs (last 3 days) for IP/DHCP address collisions (4199/1005), DHCP lease/NAK failures, DNS timeouts (1014), NDIS/TCP/IP resets, and WLAN errors."
         },
         [PSCustomObject]@{
             Id                     = "LocalGatewayPing"
@@ -818,7 +832,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.14")
+    param([string]$Version = "17.15")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -837,7 +851,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.14")
+    param([string]$Version = "17.15")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -914,7 +928,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.14",
+        [string]$Version = "17.15",
         [string]$ScriptRoot = $null
     )
 
@@ -955,7 +969,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.14",
+        [string]$Version = "17.15",
         [string]$SourceExePath = $null
     )
 
@@ -1768,10 +1782,11 @@ function Invoke-PhysicalLinkTest {
         }
 
         # Supplement / fallback via .NET NetworkInterface so Wi-Fi-only or USB wireless NICs are always detected
-        $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $seenNames = @{}
         $adapters  = New-Object System.Collections.ArrayList
         foreach ($ad in $rawAdapters) {
-            if ($ad -and $ad.Name -and $seenNames.Add($ad.Name)) {
+            if ($ad -and $ad.Name -and -not $seenNames.ContainsKey($ad.Name)) {
+                $seenNames[$ad.Name] = $true
                 [void]$adapters.Add($ad)
             }
         }
@@ -1781,7 +1796,8 @@ function Invoke-PhysicalLinkTest {
                 if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
                 $niType = $ni.NetworkInterfaceType.ToString()
                 if ($niType -ne "Wireless80211" -and $niType -ne "Ethernet" -and $niType -ne "GigabitEthernet" -and $niType -ne "FastEthernetT") { continue }
-                if (-not $seenNames.Add($ni.Name)) { continue }
+                if ($seenNames.ContainsKey($ni.Name)) { continue }
+                $seenNames[$ni.Name] = $true
 
                 $macRaw = $ni.GetPhysicalAddress().ToString()
                 $macFmt = if ($macRaw -and $macRaw.Length -eq 12) {
@@ -2139,6 +2155,209 @@ function Invoke-DHCPAndIPHealthTest {
             Interfaces = $ifaceData.ToArray()
             DhcpErrors = $dhcpErrors
             HasWarning = $hasWarning
+        }
+        Lines      = $lines.ToArray()
+    }
+}
+
+# --- Source: src/Tests/Test-NetworkEventLogs.ps1 ---
+# NetDiag v17.15 - Network Event Log Check (DHCP Collisions & Critical Network Errors)
+# Scans Windows System and network operational event logs for IP/DHCP address conflicts,
+# DHCP lease/NAK failures, DNS client timeouts, NDIS/TCP/IP driver errors, and WLAN errors.
+
+function Invoke-NetworkEventLogsTest {
+    param(
+        [int]$LookbackDays = 3,
+        [int]$MaxPerCategory = 3,
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw        = [System.Diagnostics.Stopwatch]::StartNew()
+    $startTime = (Get-Date).AddDays(-[Math]::Abs($LookbackDays))
+
+    function Format-EventSummary {
+        param($EventRecord)
+        $ts  = if ($EventRecord.TimeCreated) { $EventRecord.TimeCreated.ToString("yyyy-MM-dd HH:mm") } else { "Unknown" }
+        $msg = ""
+        try { $msg = "$($EventRecord.Message)" } catch { $msg = "" }
+        $msg = ($msg -replace '\r?\n', ' ' -replace '\s+', ' ').Trim()
+        if ([string]::IsNullOrWhiteSpace($msg)) {
+            $msg = "(No event message text available)"
+        } elseif ($msg.Length -gt 130) {
+            $msg = $msg.Substring(0, 127) + "..."
+        }
+        return [PSCustomObject]@{
+            Time     = $ts
+            Id       = [int]$EventRecord.Id
+            Provider = "$($EventRecord.ProviderName)"
+            Level    = "$($EventRecord.LevelDisplayName)"
+            Message  = $msg
+        }
+    }
+
+    function Query-EventsSafe {
+        param([hashtable]$Filter, [int]$MaxEvents = 50)
+        try {
+            return @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $MaxEvents -ErrorAction Stop)
+        } catch {
+            # "No events were found that match the specified selection criteria." is expected when clean
+            return @()
+        }
+    }
+
+    $collisionEvents = New-Object System.Collections.ArrayList
+    $dhcpEvents      = New-Object System.Collections.ArrayList
+    $dnsEvents       = New-Object System.Collections.ArrayList
+    $stackEvents     = New-Object System.Collections.ArrayList
+    $wlanEvents      = New-Object System.Collections.ArrayList
+    $seenKeys        = @{}
+
+    function Add-UniqueEvent {
+        param([System.Collections.ArrayList]$Bucket, $Ev)
+        if (-not $Ev) { return }
+        $recKey = "$($Ev.LogName)|$($Ev.RecordId)|$($Ev.Id)"
+        if (-not $seenKeys.ContainsKey($recKey)) {
+            $seenKeys[$recKey] = $true
+            [void]$Bucket.Add((Format-EventSummary -EventRecord $Ev))
+        }
+    }
+
+    # 1. IP / DHCP Address Collisions (Tcpip 4198/4199, Dhcp-Client 1005, DHCPv6-Client 1005)
+    if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Tcpip'; Id = 4198, 4199; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $collisionEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Dhcp-Client'; Id = 1005; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $collisionEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-DHCPv6-Client'; Id = 1005; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $collisionEvents -Ev $ev
+        }
+    }
+
+    # 2. DHCP Lease / NAK / APIPA & Critical/Error events
+    if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Dhcp-Client'; Id = 1001, 1002, 1003, 1006, 1007; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $dhcpEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Dhcp-Client'; Level = 1, 2; StartTime = $startTime })) {
+            if ([int]$ev.Id -eq 1005) {
+                Add-UniqueEvent -Bucket $collisionEvents -Ev $ev
+            } else {
+                Add-UniqueEvent -Bucket $dhcpEvents -Ev $ev
+            }
+        }
+    }
+
+    # 3. DNS Client Timeouts (1014), Dynamic Registration Failures (8015/8016/8019) & Critical/Error events
+    if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-DNS-Client'; Id = 1014, 8015, 8016, 8019; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $dnsEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-DNS-Client'; Level = 1, 2; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $dnsEvents -Ev $ev
+        }
+    }
+
+    # 4. TCP/IP Stack, Port Exhaustion (4227/4231/4266), NDIS Resets (10400) & Critical/Error Network Driver Events
+    if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Tcpip'; Id = 4227, 4231, 4266; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $stackEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'Tcpip'; Level = 1, 2; StartTime = $startTime })) {
+            if ([int]$ev.Id -eq 4198 -or [int]$ev.Id -eq 4199) {
+                Add-UniqueEvent -Bucket $collisionEvents -Ev $ev
+            } else {
+                Add-UniqueEvent -Bucket $stackEvents -Ev $ev
+            }
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'NDIS'; Id = 10400; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $stackEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'NDIS'; Level = 1, 2; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $stackEvents -Ev $ev
+        }
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'System'; ProviderName = 'NetBT'; Level = 1, 2; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $stackEvents -Ev $ev
+        }
+    }
+
+    # 5. Wi-Fi / WLAN-AutoConfig Operational Critical & Error Events
+    if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        foreach ($ev in (Query-EventsSafe -Filter @{ LogName = 'Microsoft-Windows-WLAN-AutoConfig/Operational'; Level = 1, 2; StartTime = $startTime })) {
+            Add-UniqueEvent -Bucket $wlanEvents -Ev $ev
+        }
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+
+    $totalCollisions = $collisionEvents.Count
+    $totalWarnings   = $dhcpEvents.Count + $dnsEvents.Count + $stackEvents.Count + $wlanEvents.Count
+    $hasCollision    = ($totalCollisions -gt 0)
+    $hasWarning      = ($totalWarnings -gt 0)
+    $passed          = (-not $hasCollision)
+
+    $hdrColor = if ($hasCollision) { "Red" } elseif ($hasWarning) { "DarkOrange" } else { "Green" }
+    $lines    = New-Object System.Collections.ArrayList
+    [void]$lines.Add(@{ Text = "Network Event Log Check (${elapsedSec}s, last ${LookbackDays}d):"; Color = $hdrColor; Bold = $true })
+
+    if (-not $hasCollision -and -not $hasWarning) {
+        [void]$lines.Add(@{ Text = " - Clean: 0 IP/DHCP collisions or critical network errors found in the last $LookbackDays day(s)."; Color = "Green" })
+    } else {
+        if ($hasCollision) {
+            [void]$lines.Add(@{ Text = " - [CRITICAL] IP / DHCP Address Collisions Detected: $totalCollisions event(s)!"; Color = "Red"; Bold = $true })
+            foreach ($item in ($collisionEvents | Select-Object -First $MaxPerCategory)) {
+                [void]$lines.Add(@{ Text = "   - [$($item.Time)] $($item.Provider) Event $($item.Id): $($item.Message)"; Color = "Red" })
+            }
+            if ($totalCollisions -gt $MaxPerCategory) {
+                [void]$lines.Add(@{ Text = "   - ...and $($totalCollisions - $MaxPerCategory) more collision event(s)."; Color = "Red" })
+            }
+        } else {
+            [void]$lines.Add(@{ Text = " - IP / DHCP Address Collisions: None (0)"; Color = "Green" })
+        }
+
+        $categories = @(
+            @{ Label = "DHCP Lease / NAK / APIPA Errors";  Items = $dhcpEvents },
+            @{ Label = "DNS Client Timeouts / Failures";   Items = $dnsEvents },
+            @{ Label = "TCP/IP & NDIS / Driver Errors";    Items = $stackEvents },
+            @{ Label = "Wi-Fi (WLAN-AutoConfig) Errors";   Items = $wlanEvents }
+        )
+
+        foreach ($cat in $categories) {
+            $cnt = $cat.Items.Count
+            if ($cnt -gt 0) {
+                [void]$lines.Add(@{ Text = " - [WARNING] $($cat.Label): $cnt event(s)"; Color = "DarkOrange"; Bold = $true })
+                foreach ($item in ($cat.Items | Select-Object -First $MaxPerCategory)) {
+                    [void]$lines.Add(@{ Text = "   - [$($item.Time)] $($item.Provider) Event $($item.Id): $($item.Message)"; Color = "DarkOrange" })
+                }
+                if ($cnt -gt $MaxPerCategory) {
+                    [void]$lines.Add(@{ Text = "   - ...and $($cnt - $MaxPerCategory) more event(s)."; Color = "DarkOrange" })
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Name       = "Network Event Logs"
+        Group      = "Data Link"
+        Passed     = $passed
+        HasWarning = $hasWarning
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = [PSCustomObject]@{
+            LookbackDays    = $LookbackDays
+            CollisionCount  = $totalCollisions
+            DhcpErrorCount  = $dhcpEvents.Count
+            DnsErrorCount   = $dnsEvents.Count
+            StackErrorCount = $stackEvents.Count
+            WlanErrorCount  = $wlanEvents.Count
+            Collisions      = $collisionEvents.ToArray()
+            DhcpErrors      = $dhcpEvents.ToArray()
+            DnsErrors       = $dnsEvents.ToArray()
+            StackErrors     = $stackEvents.ToArray()
+            WlanErrors      = $wlanEvents.ToArray()
         }
         Lines      = $lines.ToArray()
     }
@@ -3262,7 +3481,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.14"
+            $req.UserAgent = "NetDiag/17.15"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3756,7 +3975,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.14`r`n" +
+                "User-Agent: NetDiag/17.15`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -6071,6 +6290,7 @@ $script:DiagramNodeLabels = @{
 $script:CommandToDiagramNode = @{
     "Invoke-PhysicalLinkTest"          = "PC"
     "Invoke-DHCPAndIPHealthTest"       = "PC"
+    "Invoke-NetworkEventLogsTest"      = "PC"
     "Invoke-DHCPServerTrackerTest"     = "PC"
     "Invoke-DHCPRenewConsistencyTest"  = "PC"
     "Invoke-LocalGatewayPingTest"      = "Gateway"
@@ -6102,7 +6322,7 @@ $script:DiagramNodeCmdStates = @{
 }
 $script:HoveredDiagramNode = $null
 $script:DiagramNodeTooltips = @{
-    PC      = "Click to re-test This PC (Data Link & DHCP Health)"
+    PC      = "Click to re-test This PC (Data Link, DHCP Health & Event Logs)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
     ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
@@ -7295,12 +7515,13 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     $tasks = @(
-        @{ Name = "Data Link";    Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
-        @{ Name = "DHCP & IP Health"; Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" }
+        @{ Name = "Data Link";          Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
+        @{ Name = "DHCP & IP Health";   Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" },
+        @{ Name = "Network Event Logs"; Group = "Data Link"; Command = "Invoke-NetworkEventLogsTest" }
     )
     Start-DiagnosticRun `
-        -RunTitle "Data Link & DHCP Tests" `
-        -HeaderText "=== Running Data Link & DHCP Tests (Parallel) ===" `
+        -RunTitle "Data Link, DHCP & Event Log Tests" `
+        -HeaderText "=== Running Data Link, DHCP & Network Event Log Tests (Parallel) ===" `
         -Phases @(,$tasks) `
         -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
         -TotalTaskCount $tasks.Count `
@@ -8217,12 +8438,12 @@ function Show-DiscoveredDevicesDialog {
     $dlgState = @{
         CsvPath        = if ($existingCfg.Exists -and $existingCfg.ConfigPath) { $existingCfg.ConfigPath } else { $null }
         CsvExists      = [bool]$existingCfg.Exists
-        ExistingHosts  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        ExistingHosts  = @{}
         OpenSiteConfig = $false
     }
     if ($existingCfg.Exists -and $existingCfg.CustomTargets) {
         foreach ($et in $existingCfg.CustomTargets) {
-            if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+            if ($et -and $et.Host) { $dlgState.ExistingHosts[$et.Host.ToString().Trim()] = $true }
         }
     }
 
@@ -8350,7 +8571,7 @@ function Show-DiscoveredDevicesDialog {
             if ([string]::IsNullOrWhiteSpace($dev.IP)) {
                 $btnCell.Value = "No IP"
                 $btnCell.Style.ForeColor = [System.Drawing.Color]::DimGray
-            } elseif ($dlgState.ExistingHosts.Contains($dev.IP)) {
+            } elseif ($dlgState.ExistingHosts.ContainsKey($dev.IP)) {
                 $btnCell.Value = "In CSV"
                 $btnCell.Style.ForeColor = [System.Drawing.Color]::ForestGreen
             } else {
@@ -8413,7 +8634,7 @@ function Show-DiscoveredDevicesDialog {
             if ($dlgState.CsvExists) {
                 try {
                     foreach ($et in @(Import-NetDiagSiteCsv -CsvPath $sfd.FileName)) {
-                        if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+                        if ($et -and $et.Host) { $dlgState.ExistingHosts[$et.Host.ToString().Trim()] = $true }
                     }
                 } catch { }
             }
@@ -8452,7 +8673,7 @@ function Show-DiscoveredDevicesDialog {
                 $res = Add-NetDiagSiteTarget -Name $dev.Label -HostAddress $dev.IP -Port ([int]$dev.PreferredPort) -ConfigPath $dlgState.CsvPath
                 $dlgState.CsvPath   = $res.Path
                 $dlgState.CsvExists = $true
-                [void]$dlgState.ExistingHosts.Add($dev.IP)
+                $dlgState.ExistingHosts[$dev.IP] = $true
                 $lblCsvPath.Text = "Target Site CSV: $($res.Path)"
 
                 $btnCell = $row.Cells[5]

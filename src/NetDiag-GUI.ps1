@@ -1,4 +1,4 @@
-# NetDiag v17.14 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.15 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -250,6 +250,7 @@ $script:DiagramNodeLabels = @{
 $script:CommandToDiagramNode = @{
     "Invoke-PhysicalLinkTest"          = "PC"
     "Invoke-DHCPAndIPHealthTest"       = "PC"
+    "Invoke-NetworkEventLogsTest"      = "PC"
     "Invoke-DHCPServerTrackerTest"     = "PC"
     "Invoke-DHCPRenewConsistencyTest"  = "PC"
     "Invoke-LocalGatewayPingTest"      = "Gateway"
@@ -281,7 +282,7 @@ $script:DiagramNodeCmdStates = @{
 }
 $script:HoveredDiagramNode = $null
 $script:DiagramNodeTooltips = @{
-    PC      = "Click to re-test This PC (Data Link & DHCP Health)"
+    PC      = "Click to re-test This PC (Data Link, DHCP Health & Event Logs)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
     ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
@@ -1474,12 +1475,13 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     $tasks = @(
-        @{ Name = "Data Link";    Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
-        @{ Name = "DHCP & IP Health"; Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" }
+        @{ Name = "Data Link";          Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
+        @{ Name = "DHCP & IP Health";   Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" },
+        @{ Name = "Network Event Logs"; Group = "Data Link"; Command = "Invoke-NetworkEventLogsTest" }
     )
     Start-DiagnosticRun `
-        -RunTitle "Data Link & DHCP Tests" `
-        -HeaderText "=== Running Data Link & DHCP Tests (Parallel) ===" `
+        -RunTitle "Data Link, DHCP & Event Log Tests" `
+        -HeaderText "=== Running Data Link, DHCP & Network Event Log Tests (Parallel) ===" `
         -Phases @(,$tasks) `
         -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
         -TotalTaskCount $tasks.Count `
@@ -2396,12 +2398,12 @@ function Show-DiscoveredDevicesDialog {
     $dlgState = @{
         CsvPath        = if ($existingCfg.Exists -and $existingCfg.ConfigPath) { $existingCfg.ConfigPath } else { $null }
         CsvExists      = [bool]$existingCfg.Exists
-        ExistingHosts  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        ExistingHosts  = @{}
         OpenSiteConfig = $false
     }
     if ($existingCfg.Exists -and $existingCfg.CustomTargets) {
         foreach ($et in $existingCfg.CustomTargets) {
-            if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+            if ($et -and $et.Host) { $dlgState.ExistingHosts[$et.Host.ToString().Trim()] = $true }
         }
     }
 
@@ -2529,7 +2531,7 @@ function Show-DiscoveredDevicesDialog {
             if ([string]::IsNullOrWhiteSpace($dev.IP)) {
                 $btnCell.Value = "No IP"
                 $btnCell.Style.ForeColor = [System.Drawing.Color]::DimGray
-            } elseif ($dlgState.ExistingHosts.Contains($dev.IP)) {
+            } elseif ($dlgState.ExistingHosts.ContainsKey($dev.IP)) {
                 $btnCell.Value = "In CSV"
                 $btnCell.Style.ForeColor = [System.Drawing.Color]::ForestGreen
             } else {
@@ -2592,7 +2594,7 @@ function Show-DiscoveredDevicesDialog {
             if ($dlgState.CsvExists) {
                 try {
                     foreach ($et in @(Import-NetDiagSiteCsv -CsvPath $sfd.FileName)) {
-                        if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+                        if ($et -and $et.Host) { $dlgState.ExistingHosts[$et.Host.ToString().Trim()] = $true }
                     }
                 } catch { }
             }
@@ -2631,7 +2633,7 @@ function Show-DiscoveredDevicesDialog {
                 $res = Add-NetDiagSiteTarget -Name $dev.Label -HostAddress $dev.IP -Port ([int]$dev.PreferredPort) -ConfigPath $dlgState.CsvPath
                 $dlgState.CsvPath   = $res.Path
                 $dlgState.CsvExists = $true
-                [void]$dlgState.ExistingHosts.Add($dev.IP)
+                $dlgState.ExistingHosts[$dev.IP] = $true
                 $lblCsvPath.Text = "Target Site CSV: $($res.Path)"
 
                 $btnCell = $row.Cells[5]

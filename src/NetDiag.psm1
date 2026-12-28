@@ -171,6 +171,7 @@ Export-ModuleMember -Function @(
     "Invoke-ParallelTcpConnect",
     "Invoke-PhysicalLinkTest",
     "Invoke-DHCPAndIPHealthTest",
+    "Invoke-NetworkEventLogsTest",
     "Invoke-DHCPServerTrackerTest",
     "Invoke-LocalGatewayPingTest",
     "Invoke-ISPGatewayPingTest",

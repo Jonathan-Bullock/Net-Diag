@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.14"
+$script:NetDiagVersion = "17.15"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -34,6 +34,20 @@ function Get-NetDiagTestRegistry {
             IncludeInAdvancedSuite = $true
             IncludeInIndividual    = $true
             Description            = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
+        },
+        [PSCustomObject]@{
+            Id                     = "NetworkEventLogs"
+            Name                   = "Network Event Logs"
+            Group                  = "Data Link"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-NetworkEventLogsTest"
+            File                   = "Test-NetworkEventLogs.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Scans Windows event logs (last 3 days) for IP/DHCP address collisions (4199/1005), DHCP lease/NAK failures, DNS timeouts (1014), NDIS/TCP/IP resets, and WLAN errors."
         },
         [PSCustomObject]@{
             Id                     = "LocalGatewayPing"
