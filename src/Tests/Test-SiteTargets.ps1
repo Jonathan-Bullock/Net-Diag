@@ -4,15 +4,25 @@
 function Invoke-SiteTargetsTest {
     param(
         [string]$ConfigPath = $null,
+        [object[]]$CustomTargets = $null,
+        [string]$SiteName = $null,
         [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # Load site config (works both in module/GUI and standalone)
+    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.json
     $siteCfg = $null
-    if (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+    if ($CustomTargets -and $CustomTargets.Count -gt 0) {
+        $siteCfg = [PSCustomObject]@{
+            ConfigPath    = "(In-Memory / Portable)"
+            Exists        = $true
+            SiteName      = if ($SiteName) { $SiteName } else { "Active Site" }
+            CustomTargets = @($CustomTargets)
+            LoadError     = $null
+        }
+    } elseif (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
         $siteCfg = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
     } else {
         $candidatePaths = @()
@@ -37,7 +47,7 @@ function Invoke-SiteTargetsTest {
                 $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site"; CustomTargets = @(); LoadError = $_.Exception.Message }
             }
         } else {
-            $siteCfg = [PSCustomObject]@{ ConfigPath = $candidatePaths[-1]; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
+            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
         }
     }
 
@@ -65,7 +75,7 @@ function Invoke-SiteTargetsTest {
             DurationMs = [int]$sw.ElapsedMilliseconds
             Data       = $siteCfg
             Lines      = @(@{
-                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Create or edit: $($siteCfg.ConfigPath) (Advanced -> Site Config -> Open / Create Site Config)"
+                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Optional Site Config -> Configure & Run Site Devices..."
                 Color = "Black"
             })
         }

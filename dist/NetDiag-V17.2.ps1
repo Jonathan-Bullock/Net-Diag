@@ -1,4 +1,4 @@
-# NetDiag v17.0 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.2 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external .json files required).
 
@@ -437,11 +437,11 @@ function New-NetDiagSharedContext {
 }
 
 # --- Source: src/Core/TestRegistry.ps1 ---
-# NetDiag v17.0 - Central Test Registry
+# NetDiag v17.1 - Central Test Registry
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
-# the Live Status & Individual Tests drawer, and the floating Pop-Out Individual Tests window.
+# the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.0"
+$script:NetDiagVersion = "17.2"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -753,7 +753,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.0")
+    param([string]$Version = "17.2")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -772,7 +772,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.0")
+    param([string]$Version = "17.2")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -849,7 +849,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.0",
+        [string]$Version = "17.2",
         [string]$ScriptRoot = $null
     )
 
@@ -890,7 +890,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.0",
+        [string]$Version = "17.2",
         [string]$SourceExePath = $null
     )
 
@@ -1129,31 +1129,115 @@ function Get-NetDiagSiteConfig {
     }
 }
 
-function Initialize-NetDiagSiteConfigFile {
-    param([string]$ConfigPath = $null)
+function Get-DiscoveredSiteTargets {
+    $discovered = New-Object System.Collections.ArrayList
+    $seenHosts  = New-Object System.Collections.Generic.HashSet[string]
+
+    # 1. Default Gateway(s) (Priority 1)
+    try {
+        $gateways = @((Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+        $gwIdx = 1
+        foreach ($gw in $gateways) {
+            if ($seenHosts.Add($gw)) {
+                $label = if ($gwIdx -eq 1) { "Primary Gateway" } else { "Gateway $gwIdx" }
+                [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $gw; Port = 443 })
+                $gwIdx++
+            }
+        }
+    } catch { }
+
+    # 2. Local Interface DNS Servers (Priority 2; skip Windows IPv6 placeholders & loopback)
+    try {
+        $ipCfgs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq "Up" })
+        $dnsIdx = 1
+        foreach ($ic in $ipCfgs) {
+            if ($ic.DNSServer -and $ic.DNSServer.ServerAddresses) {
+                foreach ($srv in $ic.DNSServer.ServerAddresses) {
+                    if ([string]::IsNullOrWhiteSpace($srv)) { continue }
+                    if ($srv -match '^fec0:0:0:ffff::[123]$' -or $srv -eq "::1" -or $srv -like "127.*") { continue }
+                    if ($seenHosts.Add($srv)) {
+                        $label = if ($dnsIdx -eq 1) { "Primary DNS ($($ic.InterfaceAlias))" } else { "DNS Server $dnsIdx" }
+                        [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $srv; Port = 53 })
+                        $dnsIdx++
+                    }
+                }
+            }
+        }
+    } catch { }
+
+    # 3. Active Directory Domain Controllers if domain-joined (Priority 3)
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs -and $cs.Domain -and $cs.Domain -ne "WORKGROUP") {
+            $dcs = @(Resolve-DnsName -Name $cs.Domain -Type SRV -QuickTimeout -ErrorAction SilentlyContinue |
+                Where-Object { $_.NameTarget } | Select-Object -ExpandProperty NameTarget -Unique | Select-Object -First 3)
+            $dcIdx = 1
+            foreach ($dc in $dcs) {
+                if ($seenHosts.Add($dc)) {
+                    [void]$discovered.Add([PSCustomObject]@{ Name = "Domain Controller $dcIdx"; Host = $dc; Port = 389 })
+                    $dcIdx++
+                }
+            }
+        }
+    } catch { }
+
+    # 4. DHCP Server(s) if distinct from Gateway/DNS (Priority 4)
+    try {
+        $dhcpNics = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPEnabled -and $_.DHCPEnabled -and $_.DHCPServer -and $_.DHCPServer -ne "255.255.255.255" })
+        foreach ($nic in $dhcpNics) {
+            if ($seenHosts.Add($nic.DHCPServer)) {
+                [void]$discovered.Add([PSCustomObject]@{ Name = "DHCP Server"; Host = $nic.DHCPServer; Port = 0 })
+            }
+        }
+    } catch { }
+
+    return $discovered.ToArray()
+}
+
+function Save-NetDiagSiteConfig {
+    param(
+        [string]$SiteName = "Office Site",
+        [object[]]$CustomTargets = @(),
+        [int[]]$ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443),
+        [string]$VoipSipServer = "",
+        [string]$DhcpBaselinePath = "",
+        [string]$ConfigPath = $null
+    )
 
     $existing   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
     $targetPath = if ($existing) { $existing } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json" }
 
-    if (-not (Test-Path -Path $targetPath)) {
-        $dir = Split-Path -Path $targetPath -Parent
-        if ($dir -and -not (Test-Path -Path $dir)) {
-            New-Item -Path $dir -ItemType Directory -Force | Out-Null
-        }
-        $template = [PSCustomObject]@{
-            SiteName          = "Office Site"
-            CustomTargets     = @(
-                [PSCustomObject]@{ Name = "Local Router";    Host = "192.168.1.1"; Port = 443 },
-                [PSCustomObject]@{ Name = "Internal Server"; Host = "192.168.1.10"; Port = 445 }
-            )
-            ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
-            VoipSipServer     = ""
-            DhcpBaselinePath  = ""
-        }
-        $json = $template | ConvertTo-Json -Depth 4
-        Set-Content -Path $targetPath -Value $json -Encoding UTF8
+    $dir = Split-Path -Path $targetPath -Parent
+    if ($dir -and -not (Test-Path -Path $dir)) {
+        New-Item -Path $dir -ItemType Directory -Force | Out-Null
     }
+
+    $obj = [PSCustomObject]@{
+        SiteName          = $SiteName
+        CustomTargets     = @($CustomTargets)
+        ExternalScanPorts = @($ExternalScanPorts)
+        VoipSipServer     = $VoipSipServer
+        DhcpBaselinePath  = $DhcpBaselinePath
+    }
+    Set-Content -Path $targetPath -Value ($obj | ConvertTo-Json -Depth 5) -Encoding UTF8
     return $targetPath
+}
+
+function Initialize-NetDiagSiteConfigFile {
+    param([string]$ConfigPath = $null)
+
+    $existing = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    if ($existing -and (Test-Path -Path $existing)) {
+        return $existing
+    }
+
+    $discovered = @(Get-DiscoveredSiteTargets)
+    if ($discovered.Count -eq 0) {
+        $discovered = @([PSCustomObject]@{ Name = "Local Router"; Host = "192.168.1.1"; Port = 443 })
+    }
+    return (Save-NetDiagSiteConfig -SiteName "Office Site" -CustomTargets $discovered -ConfigPath $ConfigPath)
 }
 
 # --- Source: src/Core/NetworkTools.ps1 ---
@@ -1402,7 +1486,8 @@ function Invoke-DHCPRenewConsistencyTest {
 }
 
 # --- Source: src/Tests/Test-PhysicalLink.ps1 ---
-# NetDiag v16.1 - Physical Link Test (UI-free modular test)
+# NetDiag v17.1 - Physical Link Test (UI-free modular test)
+# Highlights Link Speed and Wi-Fi Signal Strength with Bold + Underline styling in GUI output.
 
 function Invoke-PhysicalLinkTest {
     param(
@@ -1412,9 +1497,8 @@ function Invoke-PhysicalLinkTest {
 
     $sw        = [System.Diagnostics.Stopwatch]::StartNew()
     $connected = $false
-    $color     = "Red"
-    $text      = "Physical Link Test:`r`n"
     $dataList  = New-Object System.Collections.ArrayList
+    $bodyLines = New-Object System.Collections.ArrayList
 
     try {
         $adapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
@@ -1422,22 +1506,25 @@ function Invoke-PhysicalLinkTest {
         } else {
             @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
         }
+
         if ($adapters.Count -gt 0) {
-            $text += "Connected Adapters:`r`n"
+            [void]$bodyLines.Add(@{ Text = "Connected Adapters:"; Color = "Green" })
             foreach ($adapter in $adapters) {
                 $signal = $null
-                $text += " - $($adapter.Name): $($adapter.Status)`r`n"
-                $text += " - MAC: $($adapter.MacAddress)`r`n"
-                $text += " - Link Speed: $($adapter.LinkSpeed)`r`n"
-                if ($adapter.Name -like "*Wi-Fi*") {
+                [void]$bodyLines.Add(@{ Text = " - $($adapter.Name): $($adapter.Status)"; Color = "Green" })
+                [void]$bodyLines.Add(@{ Text = " - MAC: $($adapter.MacAddress)"; Color = "Green" })
+                [void]$bodyLines.Add(@{ Text = " - Link Speed: $($adapter.LinkSpeed)"; Color = "Green"; Bold = $true; Underline = $true })
+
+                if ($adapter.Name -like "*Wi-Fi*" -or $adapter.InterfaceDescription -like "*Wi-Fi*" -or $adapter.InterfaceDescription -like "*Wireless*") {
                     try {
                         $sigMatch = ((netsh wlan show interfaces) -Match '^\s+Signal' -Replace '^\s+Signal\s+:\s+', '') | Out-String
                         if (-not [string]::IsNullOrWhiteSpace($sigMatch)) {
                             $signal = $sigMatch.Trim()
-                            $text  += " - Signal Strength: $signal`r`n"
+                            [void]$bodyLines.Add(@{ Text = " - Signal Strength: $signal"; Color = "Green"; Bold = $true; Underline = $true })
                         }
                     } catch { }
                 }
+
                 [void]$dataList.Add([PSCustomObject]@{
                     Name           = $adapter.Name
                     Status         = $adapter.Status
@@ -1446,35 +1533,38 @@ function Invoke-PhysicalLinkTest {
                     SignalStrength = $signal
                 })
                 $connected = $true
-                $color     = "Green"
             }
         } else {
-            $text += "No connected adapters found.`r`n"
+            [void]$bodyLines.Add(@{ Text = "No connected adapters found."; Color = "Red" })
         }
     } catch {
-        $text += "Error checking physical adapters: $($_.Exception.Message)`r`n"
-        $color = "Red"
+        [void]$bodyLines.Add(@{ Text = "Error checking physical adapters: $($_.Exception.Message)"; Color = "Red" })
     }
 
     $sw.Stop()
     $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
-    $text = $text -replace "^Physical Link Test:", "Physical Link Test (${elapsedSec}s):"
+    $hdrColor   = if ($connected) { "Green" } else { "Red" }
+
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add(@{ Text = "Physical Link Test (${elapsedSec}s):"; Color = $hdrColor; Bold = $true })
+    foreach ($bl in $bodyLines) { [void]$lines.Add($bl) }
 
     return [PSCustomObject]@{
         Name       = "Physical Link"
         Group      = "Physical Link"
         Passed     = $connected
+        HasWarning = $false
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = $dataList.ToArray()
-        Lines      = @(@{ Text = $text.TrimEnd(); Color = $color })
+        Lines      = $lines.ToArray()
     }
 }
 
 # --- Source: src/Tests/Test-DHCPAndIPHealth.ps1 ---
-# NetDiag v16.2 - DHCP & Local IP Health Test (UI-free modular test)
-# Addresses Issues #2 (Test DHCP / valid non-APIPA/loopback IP) and #15 (Detect Public IP on local interface),
-# plus Static IP/DNS override detection and recent DHCP Client event log errors.
+# NetDiag v17.1 - DHCP & Local IP Health Test (UI-free modular test)
+# Uses separate per-interface color coding so healthy interfaces (Green) are never confused
+# with warning (DarkOrange) or failed (Red) interfaces.
 
 function Invoke-DHCPAndIPHealthTest {
     param(
@@ -1482,15 +1572,15 @@ function Invoke-DHCPAndIPHealthTest {
         [hashtable]$CancelFlag = $null
     )
 
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $lines = New-Object System.Collections.ArrayList
+    $sw         = [System.Diagnostics.Stopwatch]::StartNew()
+    $bodyLines  = New-Object System.Collections.ArrayList
     $hasError   = $false
     $hasWarning = $false
     $hasValidIP = $false
 
-    $ifaceData   = New-Object System.Collections.ArrayList
-    $dhcpErrors  = @()
-    $staticDns   = @()
+    $ifaceData  = New-Object System.Collections.ArrayList
+    $dhcpErrors = @()
+    $staticDns  = @()
 
     function Test-IsPrivateOrSpecialIPv4 {
         param([string]$IpString)
@@ -1507,19 +1597,18 @@ function Invoke-DHCPAndIPHealthTest {
         return "Public"
     }
 
-    $text = "DHCP & IP Health Test:`r`n"
-
     try {
         $upAdapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
             @($Context.UpAdapters)
         } else {
             @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
         }
+
         if ($upAdapters.Count -eq 0) {
-            $text += " - No active (Up) network adapters found.`r`n"
+            [void]$bodyLines.Add(@{ Text = " - No active (Up) network adapters found."; Color = "Red" })
             $hasError = $true
         } else {
-            # Detect statically configured DNS servers via netsh (matches legacy Check-Statics check)
+            # Detect statically configured DNS servers via netsh
             try {
                 $netshDns = @(netsh interface ip show dnsservers 2>$null)
                 $currentIface = $null
@@ -1537,40 +1626,52 @@ function Invoke-DHCPAndIPHealthTest {
                 $ipIface   = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
                 $dhcpState = if ($ipIface) { $ipIface.Dhcp.ToString() } else { "Unknown" }
 
-                $text += " - Interface: $($adapter.Name) (DHCP: $dhcpState)`r`n"
+                $ifaceErr  = $false
+                $ifaceWarn = $false
+                $ifaceText = " - Interface: $($adapter.Name) (DHCP: $dhcpState)`r`n"
 
                 if ($ipv4Addrs.Count -eq 0) {
-                    $text += "   - IPv4 Address: NONE ASSIGNED (FAILED)`r`n"
-                    $hasError = $true
+                    $ifaceText += "   - IPv4 Address: NONE ASSIGNED (FAILED)`r`n"
+                    $ifaceErr   = $true
+                    $hasError   = $true
                 }
 
                 $addrEntries = New-Object System.Collections.ArrayList
                 foreach ($addr in $ipv4Addrs) {
-                    $ip    = $addr.IPAddress
-                    $class = Test-IsPrivateOrSpecialIPv4 -IpString $ip
-                    $isStatic = ($addr.PrefixOrigin -eq "Manual" -or $addr.SuffixOrigin -eq "Manual")
+                    $ip          = $addr.IPAddress
+                    $class       = Test-IsPrivateOrSpecialIPv4 -IpString $ip
+                    $isStatic    = ($addr.PrefixOrigin -eq "Manual" -or $addr.SuffixOrigin -eq "Manual")
                     $originLabel = if ($isStatic) { "Static/Manual" } else { "$($addr.PrefixOrigin)" }
 
                     $flag = "OK"
                     if ($class -eq "APIPA") {
-                        $flag = "FAILED - APIPA (No DHCP Server response)"
+                        $flag     = "FAILED - APIPA (No DHCP Server response)"
+                        $ifaceErr = $true
                         $hasError = $true
                     } elseif ($class -eq "Loopback") {
-                        $flag = "FAILED - Loopback IP on active adapter"
+                        $flag     = "FAILED - Loopback IP on active adapter"
+                        $ifaceErr = $true
                         $hasError = $true
                     } elseif ($class -eq "Public") {
-                        $flag = "WARNING - Public (non-private) IP assigned to local interface!"
+                        $flag       = "WARNING - Public (non-private) IP assigned to local interface!"
+                        $ifaceWarn  = $true
+                        $hasWarning = $true
+                        $hasValidIP = $true
+                    } elseif ($class -eq "CGNAT") {
+                        $flag       = "WARNING - CGNAT (100.64.0.0/10) IP assigned locally"
+                        $ifaceWarn  = $true
                         $hasWarning = $true
                         $hasValidIP = $true
                     } else {
                         $hasValidIP = $true
                         if ($isStatic) {
-                            $flag = "WARNING - Static IP configured"
+                            $flag       = "WARNING - Static IP configured"
+                            $ifaceWarn  = $true
                             $hasWarning = $true
                         }
                     }
 
-                    $text += "   - IPv4: $ip/$($addr.PrefixLength) [$originLabel, $class] -> $flag`r`n"
+                    $ifaceText += "   - IPv4: $ip/$($addr.PrefixLength) [$originLabel, $class] -> $flag`r`n"
                     [void]$addrEntries.Add([PSCustomObject]@{
                         IPAddress = $ip
                         Prefix    = $addr.PrefixLength
@@ -1583,27 +1684,32 @@ function Invoke-DHCPAndIPHealthTest {
 
                 $ifaceStaticDns = @($staticDns | Where-Object { $_.Interface -eq $adapter.Name })
                 if ($ifaceStaticDns.Count -gt 0) {
+                    $ifaceWarn  = $true
                     $hasWarning = $true
-                    $srvList = ($ifaceStaticDns | ForEach-Object { $_.Server }) -join ", "
-                    $text += "   - DNS Mode: WARNING - Static DNS override detected ($srvList)`r`n"
+                    $srvList    = ($ifaceStaticDns | ForEach-Object { $_.Server }) -join ", "
+                    $ifaceText += "   - DNS Mode: WARNING - Static DNS override detected ($srvList)`r`n"
                 } else {
-                    $text += "   - DNS Mode: DHCP / Automatic`r`n"
+                    $ifaceText += "   - DNS Mode: DHCP / Automatic`r`n"
                 }
+
+                $ifaceColor = if ($ifaceErr) { "Red" } elseif ($ifaceWarn) { "DarkOrange" } else { "Green" }
+                [void]$bodyLines.Add(@{ Text = $ifaceText.TrimEnd(); Color = $ifaceColor })
 
                 [void]$ifaceData.Add([PSCustomObject]@{
                     Interface = $adapter.Name
                     Dhcp      = $dhcpState
+                    Status    = if ($ifaceErr) { "FAILED" } elseif ($ifaceWarn) { "WARN" } else { "OK" }
                     Addresses = $addrEntries.ToArray()
                     StaticDns = $ifaceStaticDns
                 })
             }
         }
     } catch {
-        $text += " - Error inspecting IP/DHCP configuration: $($_.Exception.Message)`r`n"
+        [void]$bodyLines.Add(@{ Text = " - Error inspecting IP/DHCP configuration: $($_.Exception.Message)"; Color = "Red" })
         $hasError = $true
     }
 
-    # Check DHCP Client event log for critical/error events in the last 3 days
+    # Check DHCP Client event log for critical/error events in the last 3 days (colored separately)
     try {
         $events = @(Get-WinEvent -FilterHashtable @{
             ProviderName = 'Microsoft-Windows-Dhcp-Client'
@@ -1616,25 +1722,27 @@ function Invoke-DHCPAndIPHealthTest {
             $dhcpErrors = @($events | ForEach-Object {
                 [PSCustomObject]@{ TimeCreated = $_.TimeCreated.ToString("yyyy-MM-dd HH:mm"); Id = $_.Id; Message = ($_.Message -replace "\r?\n", " ") }
             })
-            $text += " - DHCP Client Event Log (Last 3 days): WARNING ($($events.Count) error(s) found)`r`n"
+            $evText = " - DHCP Client Event Log (Last 3 days): WARNING ($($events.Count) error(s) found)`r`n"
             foreach ($ev in $dhcpErrors) {
                 $shortMsg = if ($ev.Message.Length -gt 110) { $ev.Message.Substring(0, 107) + "..." } else { $ev.Message }
-                $text += "   - [$($ev.TimeCreated)] Event $($ev.Id): $shortMsg`r`n"
+                $evText += "   - [$($ev.TimeCreated)] Event $($ev.Id): $shortMsg`r`n"
             }
+            [void]$bodyLines.Add(@{ Text = $evText.TrimEnd(); Color = "DarkOrange" })
         } else {
-            $text += " - DHCP Client Event Log (Last 3 days): Clean (0 errors)`r`n"
+            [void]$bodyLines.Add(@{ Text = " - DHCP Client Event Log (Last 3 days): Clean (0 errors)"; Color = "Green" })
         }
     } catch {
-        $text += " - DHCP Client Event Log: Skipped ($($_.Exception.Message))`r`n"
+        [void]$bodyLines.Add(@{ Text = " - DHCP Client Event Log: Skipped ($($_.Exception.Message))"; Color = "Black" })
     }
 
     $sw.Stop()
     $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
-    $text = $text -replace "^DHCP & IP Health Test:", "DHCP & IP Health Test (${elapsedSec}s):"
+    $passed     = ($hasValidIP -and -not $hasError)
+    $hdrColor   = if (-not $passed) { "Red" } elseif ($hasWarning) { "DarkOrange" } else { "Green" }
 
-    $passed = ($hasValidIP -and -not $hasError)
-    $color  = if (-not $passed) { "Red" } elseif ($hasWarning) { "DarkOrange" } else { "Green" }
-    [void]$lines.Add(@{ Text = $text.TrimEnd(); Color = $color })
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add(@{ Text = "DHCP & IP Health Test (${elapsedSec}s):"; Color = $hdrColor; Bold = $true })
+    foreach ($bl in $bodyLines) { [void]$lines.Add($bl) }
 
     return [PSCustomObject]@{
         Name       = "DHCP & IP Health"
@@ -2770,7 +2878,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.0"
+            $req.UserAgent = "NetDiag/17.2"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3211,11 +3319,16 @@ function Invoke-VoIPTest {
 
     # ------------------------------------------------------------------
     # 2. SIP ALG ("SIP Doctoring") Probe over UDP 5060 (RFC 3261/3581)
+    #    Resolves _sip._udp.<domain> SRV records first so public SIP
+    #    platforms (Linphone, SIP2SIP, iptel.org, sip5060.net) and
+    #    custom enterprise SIP domains route to their real SIP proxy.
     # ------------------------------------------------------------------
     $sipTargets = New-Object System.Collections.ArrayList
     if ($SipServer) { [void]$sipTargets.Add($SipServer) }
     [void]$sipTargets.Add("sip.linphone.org")
     [void]$sipTargets.Add("sip2sip.info")
+    [void]$sipTargets.Add("iptel.org")
+    [void]$sipTargets.Add("sip5060.net")
 
     $sipAlgStatus = "Inconclusive"
     $sipAlgDetail = ""
@@ -3223,11 +3336,22 @@ function Invoke-VoIPTest {
     $sentinelIp   = if ($localIp) { $localIp } else { "10.254.254.1" }
 
     $text += " - SIP ALG / SIP Doctoring Check (UDP 5060 OPTIONS):`r`n"
-    foreach ($sipHost in ($sipTargets | Select-Object -Unique)) {
+    foreach ($sipDomain in ($sipTargets | Select-Object -Unique)) {
         if ($CancelFlag -and $CancelFlag.Cancelled) { break }
         $sipUdp = $null
         try {
-            $sipIps = @([System.Net.Dns]::GetHostAddresses($sipHost) |
+            $targetHost = $sipDomain
+            $targetPort = 5060
+            try {
+                $srv = Resolve-DnsName -Name "_sip._udp.$sipDomain" -Type SRV -QuickTimeout -ErrorAction SilentlyContinue |
+                    Where-Object { $_.NameTarget } | Sort-Object Priority | Select-Object -First 1
+                if ($srv) {
+                    $targetHost = $srv.NameTarget
+                    if ($srv.Port -gt 0) { $targetPort = [int]$srv.Port }
+                }
+            } catch { }
+
+            $sipIps = @([System.Net.Dns]::GetHostAddresses($targetHost) |
                 Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork })
             if ($sipIps.Count -eq 0) { continue }
 
@@ -3239,42 +3363,42 @@ function Invoke-VoIPTest {
             $tag    = ([Guid]::NewGuid().ToString("N").Substring(0, 8))
 
             $sipMsg = (
-                "OPTIONS sip:ping@$sipHost SIP/2.0`r`n" +
+                "OPTIONS sip:ping@$sipDomain SIP/2.0`r`n" +
                 "Via: SIP/2.0/UDP ${sentinelIp}:${sipLocalPort};branch=${branch};rport`r`n" +
                 "From: <sip:netdiag@${sentinelIp}>;tag=${tag}`r`n" +
-                "To: <sip:ping@${sipHost}>`r`n" +
+                "To: <sip:ping@${sipDomain}>`r`n" +
                 "Call-ID: ${callId}`r`n" +
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.0`r`n" +
+                "User-Agent: NetDiag/17.2`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
-            $ep    = New-Object System.Net.IPEndPoint($sipIps[0], 5060)
+            $ep    = New-Object System.Net.IPEndPoint($sipIps[0], $targetPort)
             [void]$sipUdp.Send($bytes, $bytes.Length, $ep)
 
             $rxEp  = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
             $rxBuf = $sipUdp.Receive([ref]$rxEp)
             if ($rxBuf -and $rxBuf.Length -gt 0) {
                 $rxText = [System.Text.Encoding]::ASCII.GetString($rxBuf)
-                $sipRepliedBy = $sipHost
+                $sipRepliedBy = "${sipDomain} (${targetHost}:${targetPort})"
                 $viaMatch = [regex]::Match($rxText, '(?im)^Via:\s*SIP/2\.0/UDP\s+([^\s;]+)')
                 if ($viaMatch.Success) {
-                    $echoSentBy = $viaMatch.Groups[1].Value.Trim()
+                    $echoSentBy     = $viaMatch.Groups[1].Value.Trim()
                     $expectedSentBy = "${sentinelIp}:${sipLocalPort}"
-                    $echoHost = ($echoSentBy -split ':')[0]
+                    $echoHost       = ($echoSentBy -split ':')[0]
 
                     if ($echoHost -ne $sentinelIp) {
                         $sipAlgStatus = "Detected"
                         $hasWarning   = $true
                         $sipAlgDetail = "Sent Via '$expectedSentBy' -> Echoed Via '$echoSentBy' (header rewritten by router/firewall!)"
-                        $text += "   - WARNING: SIP ALG / SIP Doctoring DETECTED via $sipHost!`r`n"
+                        $text += "   - WARNING: SIP ALG / SIP Doctoring DETECTED via $sipRepliedBy!`r`n"
                         $text += "     $sipAlgDetail`r`n"
                         $text += "     Recommendation: Disable SIP ALG on the router/firewall or use SIP over TLS (TCP 5061).`r`n"
                     } else {
                         $sipAlgStatus = "NotDetected"
-                        $sipAlgDetail = "Via header preserved intact ('$echoSentBy') via $sipHost"
+                        $sipAlgDetail = "Via header preserved intact ('$echoSentBy') via $sipRepliedBy"
                         $text += "   - Result: PASSED - SIP ALG NOT detected ($sipAlgDetail)`r`n"
                     }
                     break
@@ -3949,15 +4073,25 @@ function Invoke-DHCPServerTrackerTest {
 function Invoke-SiteTargetsTest {
     param(
         [string]$ConfigPath = $null,
+        [object[]]$CustomTargets = $null,
+        [string]$SiteName = $null,
         [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # Load site config (works both in module/GUI and standalone)
+    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.json
     $siteCfg = $null
-    if (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
+    if ($CustomTargets -and $CustomTargets.Count -gt 0) {
+        $siteCfg = [PSCustomObject]@{
+            ConfigPath    = "(In-Memory / Portable)"
+            Exists        = $true
+            SiteName      = if ($SiteName) { $SiteName } else { "Active Site" }
+            CustomTargets = @($CustomTargets)
+            LoadError     = $null
+        }
+    } elseif (Get-Command -Name "Get-NetDiagSiteConfig" -ErrorAction SilentlyContinue) {
         $siteCfg = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
     } else {
         $candidatePaths = @()
@@ -3982,7 +4116,7 @@ function Invoke-SiteTargetsTest {
                 $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site"; CustomTargets = @(); LoadError = $_.Exception.Message }
             }
         } else {
-            $siteCfg = [PSCustomObject]@{ ConfigPath = $candidatePaths[-1]; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
+            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
         }
     }
 
@@ -4010,7 +4144,7 @@ function Invoke-SiteTargetsTest {
             DurationMs = [int]$sw.ElapsedMilliseconds
             Data       = $siteCfg
             Lines      = @(@{
-                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Create or edit: $($siteCfg.ConfigPath) (Advanced -> Site Config -> Open / Create Site Config)"
+                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Optional Site Config -> Configure & Run Site Devices..."
                 Color = "Black"
             })
         }
@@ -4289,6 +4423,8 @@ $script:SharedFunctionNames = @(
     "Get-NetDiagSiteConfigPath",
     "Get-NetDiagDefaultSiteConfig",
     "Get-NetDiagSiteConfig",
+    "Get-DiscoveredSiteTargets",
+    "Save-NetDiagSiteConfig",
     "Get-StaticNetworkAdapters",
     "Invoke-DHCPRenewConsistencyTest"
 ) + @($script:TestRegistry | ForEach-Object { $_.Command } | Select-Object -Unique)
@@ -4333,37 +4469,106 @@ function Close-RunspacePool {
 
 <#-----------------------------------------UI Setup----------------------------------------#>
 $script:BaseFormWidth    = 620
-$script:DrawerWidth      = 330
+$script:BaseFormHeight   = 735
+$script:DrawerWidth      = 348
 $script:DrawerOpen       = $false
 $script:UserClosedDrawer = $false
 $script:PopOutForm       = $null
 $script:PopOutControls   = New-Object System.Collections.ArrayList
+$script:PopOutStatusRows = @{}
+$script:LastRunSpec      = $null
+$script:LastRunLabel     = "All Standard Tests"
+
+# Cached RichTextBox fonts for fast Bold / Underline styling (disposed on FormClosed)
+$script:FontRegular       = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Regular)
+$script:FontBold          = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Bold)
+$script:FontUnderline     = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Underline)
+$script:FontBoldUnderline = New-Object System.Drawing.Font("Consolas", 10, ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Underline))
+$script:DiagramTitleFont  = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
+$script:DiagramSubFont    = New-Object System.Drawing.Font("Segoe UI", 7.25, [System.Drawing.FontStyle]::Regular)
+
+function Open-NetDiagUrl {
+    param([string]$Url)
+    try {
+        Start-Process -FilePath $Url
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Could not open URL: $Url`n$($_.Exception.Message)", "Open Website")
+    }
+}
+
+#region EMBEDDED_ICON
+# Jo-Labs logo icon (sourced from https://jo-labs.net/assets/img/favicon.png; 16x16 & 32x32 BMP-DIB)
+$script:EmbeddedAppIconBase64 = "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"
+#endregion EMBEDDED_ICON
+
+function Get-NetDiagAppIcon {
+    # 1. When compiled to .exe via Build-NetDiag.ps1 -CompileExe, reuse the embedded .exe icon
+    try {
+        $procPath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        if ($procPath -and (Test-Path -Path $procPath)) {
+            $procName = [System.IO.Path]::GetFileName($procPath).ToLowerInvariant()
+            if ($procName -notin @("powershell.exe", "pwsh.exe", "powershell_ise.exe")) {
+                $extracted = [System.Drawing.Icon]::ExtractAssociatedIcon($procPath)
+                if ($extracted) { return $extracted }
+            }
+        }
+    } catch { }
+
+    # 2. When running modular src/ directly, load src/Assets/jo-labs.ico if present
+    try {
+        $localIco = Join-Path (Join-Path $script:SourceRoot "Assets") "jo-labs.ico"
+        if (Test-Path -Path $localIco) {
+            return (New-Object System.Drawing.Icon($localIco))
+        }
+    } catch { }
+
+    # 3. Fallback: decode embedded Jo-Labs icon (zero external files required)
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($script:EmbeddedAppIconBase64)) {
+            $bytes = [Convert]::FromBase64String($script:EmbeddedAppIconBase64)
+            $ms = New-Object System.IO.MemoryStream(,$bytes)
+            try {
+                $tmpIco = New-Object System.Drawing.Icon($ms)
+                $cloned = [System.Drawing.Icon]$tmpIco.Clone()
+                $tmpIco.Dispose()
+                return $cloned
+            } finally {
+                $ms.Dispose()
+            }
+        }
+    } catch { }
+
+    return $null
+}
+
+$script:AppIcon = Get-NetDiagAppIcon
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
-$form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
-$form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+$form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
+$form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.StartPosition = "CenterScreen"
+if ($script:AppIcon) { $form.Icon = $script:AppIcon }
 
 # Main left panel (fills available space left of the collapsible drawer)
 $mainPanel = New-Object System.Windows.Forms.Panel
 $mainPanel.Dock = "Fill"
-$mainPanel.Size = New-Object System.Drawing.Size(604, 600)
+$mainPanel.Size = New-Object System.Drawing.Size(604, 672)
 
-# Output RichTextBox (color-coded)
+# Output RichTextBox (color-coded with Bold & Underline support)
 $outputBox = New-Object System.Windows.Forms.RichTextBox
 $outputBox.Location = New-Object System.Drawing.Point(10, 10)
-$outputBox.Size = New-Object System.Drawing.Size(584, 315)
+$outputBox.Size = New-Object System.Drawing.Size(584, 342)
 $outputBox.Multiline = $true
 $outputBox.ScrollBars = "Vertical"
 $outputBox.ReadOnly = $true
 $outputBox.Anchor = "Top,Left,Right,Bottom"
-$outputBox.Font = New-Object System.Drawing.Font("Consolas", 10)
+$outputBox.Font = $script:FontRegular
 $mainPanel.Controls.Add($outputBox)
 
 # Progress bar
 $progressBar = New-Object System.Windows.Forms.ProgressBar
-$progressBar.Location = New-Object System.Drawing.Point(10, 335)
+$progressBar.Location = New-Object System.Drawing.Point(10, 360)
 $progressBar.Size = New-Object System.Drawing.Size(584, 20)
 $progressBar.Minimum = 0
 $progressBar.Maximum = 100
@@ -4373,16 +4578,16 @@ $mainPanel.Controls.Add($progressBar)
 
 # Status label
 $statusLabel = New-Object System.Windows.Forms.Label
-$statusLabel.Location = New-Object System.Drawing.Point(10, 362)
+$statusLabel.Location = New-Object System.Drawing.Point(10, 386)
 $statusLabel.Size = New-Object System.Drawing.Size(584, 20)
 $statusLabel.Text = "Status: Idle (Threads: $($script:MaxThreads))"
 $statusLabel.Anchor = "Bottom, Left, Right"
 $mainPanel.Controls.Add($statusLabel)
 
-# Dynamic button layout panel
+# Dynamic button layout panel (2 neat rows of 4 buttons)
 $buttonPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$buttonPanel.Location = New-Object System.Drawing.Point(10, 388)
-$buttonPanel.Size = New-Object System.Drawing.Size(584, 185)
+$buttonPanel.Location = New-Object System.Drawing.Point(10, 410)
+$buttonPanel.Size = New-Object System.Drawing.Size(584, 150)
 $buttonPanel.FlowDirection = "LeftToRight"
 $buttonPanel.WrapContents = $true
 $buttonPanel.Anchor = "Bottom, Left, Right"
@@ -4390,13 +4595,264 @@ $buttonPanel.Padding = New-Object System.Windows.Forms.Padding(5)
 $buttonPanel.AutoScroll = $true
 $mainPanel.Controls.Add($buttonPanel)
 
-# Credit label in the lower right corner of the main panel
-$creditLabel = New-Object System.Windows.Forms.Label
-$creditLabel.Text = "jo-labs.tech"
-$creditLabel.AutoSize = $true
-$creditLabel.Location = New-Object System.Drawing.Point(515, 578)
-$creditLabel.Anchor = "Bottom,Right"
-$mainPanel.Controls.Add($creditLabel)
+<#-----------------------------------------Live Visual Network Status Diagram----------------------------------------#>
+$script:DiagramNodeOrder = @("PC", "Gateway", "DNS", "ISP", "Cloud")
+$script:DiagramNodeLabels = @{
+    PC      = "This PC"
+    Gateway = "Gateway"
+    DNS     = "DNS"
+    ISP     = "ISP / WAN"
+    Cloud   = "Internet"
+}
+$script:CommandToDiagramNode = @{
+    "Invoke-PhysicalLinkTest"          = "PC"
+    "Invoke-DHCPAndIPHealthTest"       = "PC"
+    "Invoke-DHCPServerTrackerTest"     = "PC"
+    "Invoke-DHCPRenewConsistencyTest"  = "PC"
+    "Invoke-LocalGatewayPingTest"      = "Gateway"
+    "Invoke-LatencyJitterTest"         = "Gateway"
+    "Invoke-SiteTargetsTest"           = "Gateway"
+    "Invoke-DNSServersPerInterfaceTest" = "DNS"
+    "Invoke-LocalDNSTest"              = "DNS"
+    "Invoke-PublicDNSTest"             = "DNS"
+    "Invoke-DNSHijackingTest"          = "DNS"
+    "Invoke-ISPGatewayPingTest"        = "ISP"
+    "Invoke-TraceRouteTest"            = "ISP"
+    "Invoke-CGNATTest"                 = "ISP"
+    "Invoke-PathMTUTest"               = "ISP"
+    "Invoke-ExternalPingTest"          = "Cloud"
+    "Invoke-PortConnectivityTest"      = "Cloud"
+    "Invoke-HTTPAndCaptivePortalTest"  = "Cloud"
+    "Invoke-CloudServicesTest"         = "Cloud"
+    "Invoke-VoIPTest"                  = "Cloud"
+    "Invoke-ExternalPortScanTest"      = "Cloud"
+}
+$script:DiagramNodeCmdStates = @{
+    PC      = @{}
+    Gateway = @{}
+    DNS     = @{}
+    ISP     = @{}
+    Cloud   = @{}
+}
+
+function Get-DiagramNodeAggregateState {
+    param([string]$NodeKey)
+    $map = $script:DiagramNodeCmdStates[$NodeKey]
+    if (-not $map -or $map.Count -eq 0) { return "Idle" }
+    $vals = @($map.Values)
+    if ($vals -contains "Running") { return "Running" }
+    if ($vals -contains "Failed")  { return "Failed" }
+    if ($vals -contains "Warn")    { return "Warn" }
+    if ($vals -contains "Passed")  { return "Passed" }
+    return "Idle"
+}
+
+function Get-DiagramStateColor {
+    param([string]$State)
+    switch ($State) {
+        "Running" { return [System.Drawing.Color]::RoyalBlue }
+        "Passed"  { return [System.Drawing.Color]::ForestGreen }
+        "Warn"    { return [System.Drawing.Color]::DarkOrange }
+        "Failed"  { return [System.Drawing.Color]::Firebrick }
+        default   { return [System.Drawing.Color]::SlateGray }
+    }
+}
+
+function Get-DiagramStateText {
+    param([string]$State)
+    switch ($State) {
+        "Running" { return "Testing..." }
+        "Passed"  { return "OK" }
+        "Warn"    { return "WARN" }
+        "Failed"  { return "FAILED" }
+        default   { return "Idle" }
+    }
+}
+
+function Update-DiagramCommandState {
+    param(
+        [string]$Command,
+        [string]$State
+    )
+    if (-not $script:CommandToDiagramNode.ContainsKey($Command)) { return }
+    $nodeKey = $script:CommandToDiagramNode[$Command]
+    if ($State -eq "Idle") {
+        $script:DiagramNodeCmdStates[$nodeKey].Remove($Command)
+    } else {
+        $script:DiagramNodeCmdStates[$nodeKey][$Command] = $State
+    }
+    if ($diagramPanel) { $diagramPanel.Invalidate() }
+}
+
+function Reset-DiagramState {
+    foreach ($k in $script:DiagramNodeOrder) {
+        $script:DiagramNodeCmdStates[$k] = @{}
+    }
+    if ($diagramPanel) { $diagramPanel.Invalidate() }
+}
+
+$diagramPanel = New-Object System.Windows.Forms.Panel
+$diagramPanel.Location    = New-Object System.Drawing.Point(10, 565)
+$diagramPanel.Size        = New-Object System.Drawing.Size(584, 82)
+$diagramPanel.Anchor      = "Bottom, Left, Right"
+$diagramPanel.BorderStyle = "FixedSingle"
+$diagramPanel.BackColor   = [System.Drawing.Color]::FromArgb(248, 250, 252)
+try {
+    $dbProp = [System.Windows.Forms.Panel].GetProperty("DoubleBuffered", [System.Reflection.BindingFlags]"Instance,NonPublic")
+    if ($dbProp) { $dbProp.SetValue($diagramPanel, $true, $null) }
+} catch { }
+
+$diagramPanel.Add_Resize({ $diagramPanel.Invalidate() })
+$diagramPanel.Add_Paint({
+    param($sender, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+
+    $w = [int]$sender.ClientSize.Width
+    $h = [int]$sender.ClientSize.Height
+    if ($w -lt 120 -or $h -lt 50) { return }
+
+    $count   = $script:DiagramNodeOrder.Count
+    $marginX = 52
+    $spanX   = [Math]::Max(40, ($w - ($marginX * 2)))
+    $stepX   = $spanX / [double]($count - 1)
+    $centerY = 26
+
+    $nodeCenters = @()
+    $nodeStates  = @()
+    for ($i = 0; $i -lt $count; $i++) {
+        $cx = [int][Math]::Round($marginX + ($i * $stepX))
+        $nodeCenters += $cx
+        $nodeStates  += (Get-DiagramNodeAggregateState -NodeKey $script:DiagramNodeOrder[$i])
+    }
+
+    # Draw connecting links between devices
+    for ($i = 0; $i -lt ($count - 1); $i++) {
+        $sA = $nodeStates[$i]
+        $sB = $nodeStates[$i + 1]
+        $linkColor = [System.Drawing.Color]::Silver
+        if ($sA -eq "Failed" -or $sB -eq "Failed") {
+            $linkColor = [System.Drawing.Color]::Firebrick
+        } elseif ($sA -eq "Warn" -or $sB -eq "Warn") {
+            $linkColor = [System.Drawing.Color]::DarkOrange
+        } elseif ($sA -eq "Running" -or $sB -eq "Running") {
+            $linkColor = [System.Drawing.Color]::RoyalBlue
+        } elseif ($sA -eq "Passed" -and $sB -eq "Passed") {
+            $linkColor = [System.Drawing.Color]::ForestGreen
+        } elseif ($sA -eq "Passed" -or $sB -eq "Passed") {
+            $linkColor = [System.Drawing.Color]::MediumSeaGreen
+        }
+
+        $linkPen = New-Object System.Drawing.Pen($linkColor, 2.5)
+        if ($sA -eq "Failed" -or $sB -eq "Failed") {
+            $linkPen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        }
+        $x1 = [int]($nodeCenters[$i] + 21)
+        $x2 = [int]($nodeCenters[$i + 1] - 21)
+        if ($x2 -gt $x1) {
+            $g.DrawLine($linkPen, $x1, $centerY, $x2, $centerY)
+        }
+        $linkPen.Dispose()
+    }
+
+    $sf = New-Object System.Drawing.StringFormat
+    $sf.Alignment     = [System.Drawing.StringAlignment]::Center
+    $sf.LineAlignment = [System.Drawing.StringAlignment]::Near
+
+    # Draw each device icon + status halo + label
+    for ($i = 0; $i -lt $count; $i++) {
+        $key   = $script:DiagramNodeOrder[$i]
+        $state = $nodeStates[$i]
+        $col   = Get-DiagramStateColor -State $state
+        $cx    = [int]$nodeCenters[$i]
+        $cy    = $centerY
+
+        $bgColor = switch ($state) {
+            "Running" { [System.Drawing.Color]::FromArgb(232, 240, 254) }
+            "Passed"  { [System.Drawing.Color]::FromArgb(232, 248, 236) }
+            "Warn"    { [System.Drawing.Color]::FromArgb(255, 244, 229) }
+            "Failed"  { [System.Drawing.Color]::FromArgb(253, 234, 234) }
+            default   { [System.Drawing.Color]::White }
+        }
+
+        $circleBrush = New-Object System.Drawing.SolidBrush($bgColor)
+        $circlePen   = New-Object System.Drawing.Pen($col, 2)
+        $iconPen     = New-Object System.Drawing.Pen($col, 1.7)
+        $iconBrush   = New-Object System.Drawing.SolidBrush($col)
+        $textBrush   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(35, 35, 35))
+
+        try {
+            # Outer device badge circle (diameter 36)
+            $g.FillEllipse($circleBrush, [int]($cx - 18), [int]($cy - 18), 36, 36)
+            $g.DrawEllipse($circlePen, [int]($cx - 18), [int]($cy - 18), 36, 36)
+
+            # Device glyph inside circle
+            switch ($key) {
+                "PC" {
+                    # Monitor + stand
+                    $g.DrawRectangle($iconPen, [int]($cx - 9), [int]($cy - 8), 18, 12)
+                    $g.DrawLine($iconPen, [int]$cx, [int]($cy + 4), [int]$cx, [int]($cy + 8))
+                    $g.DrawLine($iconPen, [int]($cx - 6), [int]($cy + 8), [int]($cx + 6), [int]($cy + 8))
+                }
+                "Gateway" {
+                    # Router box + 2 antennas + status dots
+                    $g.DrawRectangle($iconPen, [int]($cx - 10), [int]($cy - 1), 20, 8)
+                    $g.DrawLine($iconPen, [int]($cx - 6), [int]($cy - 1), [int]($cx - 8), [int]($cy - 9))
+                    $g.DrawLine($iconPen, [int]($cx + 6), [int]($cy - 1), [int]($cx + 8), [int]($cy - 9))
+                    $g.FillEllipse($iconBrush, [int]($cx - 7), [int]($cy + 2), 3, 3)
+                    $g.FillEllipse($iconBrush, [int]($cx - 1), [int]($cy + 2), 3, 3)
+                    $g.FillEllipse($iconBrush, [int]($cx + 5), [int]($cy + 2), 3, 3)
+                }
+                "DNS" {
+                    # Stacked server blades
+                    $g.DrawRectangle($iconPen, [int]($cx - 9), [int]($cy - 9), 18, 5)
+                    $g.DrawRectangle($iconPen, [int]($cx - 9), [int]($cy - 2), 18, 5)
+                    $g.DrawRectangle($iconPen, [int]($cx - 9), [int]($cy + 5), 18, 5)
+                    $g.FillEllipse($iconBrush, [int]($cx + 4), [int]($cy - 7), 2, 2)
+                    $g.FillEllipse($iconBrush, [int]($cx + 4), [int]($cy), 2, 2)
+                    $g.FillEllipse($iconBrush, [int]($cx + 4), [int]($cy + 7), 2, 2)
+                }
+                "ISP" {
+                    # Globe / WAN ring with meridian & equator
+                    $g.DrawEllipse($iconPen, [int]($cx - 9), [int]($cy - 9), 18, 18)
+                    $g.DrawEllipse($iconPen, [int]($cx - 4), [int]($cy - 9), 8, 18)
+                    $g.DrawLine($iconPen, [int]($cx - 9), [int]$cy, [int]($cx + 9), [int]$cy)
+                }
+                "Cloud" {
+                    # Cloud silhouette
+                    $g.DrawEllipse($iconPen, [int]($cx - 9), [int]($cy - 3), 8, 8)
+                    $g.DrawEllipse($iconPen, [int]($cx - 5), [int]($cy - 8), 11, 10)
+                    $g.DrawEllipse($iconPen, [int]($cx + 2), [int]($cy - 3), 8, 8)
+                    $g.FillRectangle($circleBrush, [int]($cx - 6), [int]($cy - 1), 13, 6)
+                    $g.DrawLine($iconPen, [int]($cx - 6), [int]($cy + 5), [int]($cx + 7), [int]($cy + 5))
+                }
+            }
+
+            # Node title & live status text below badge
+            $titleRect = New-Object System.Drawing.RectangleF(([float]($cx - 46)), 47.0, 92.0, 15.0)
+            $subRect   = New-Object System.Drawing.RectangleF(([float]($cx - 46)), 61.0, 92.0, 15.0)
+            $g.DrawString($script:DiagramNodeLabels[$key], $script:DiagramTitleFont, $textBrush, $titleRect, $sf)
+            $g.DrawString((Get-DiagramStateText -State $state), $script:DiagramSubFont, $iconBrush, $subRect, $sf)
+        } finally {
+            $circleBrush.Dispose()
+            $circlePen.Dispose()
+            $iconPen.Dispose()
+            $iconBrush.Dispose()
+            $textBrush.Dispose()
+        }
+    }
+    $sf.Dispose()
+})
+$mainPanel.Controls.Add($diagramPanel)
+
+# Clickable website link in the lower right corner of the main panel
+$creditLink = New-Object System.Windows.Forms.LinkLabel
+$creditLink.Text = "jo-labs.net"
+$creditLink.AutoSize = $true
+$creditLink.Location = New-Object System.Drawing.Point(515, 651)
+$creditLink.Anchor = "Bottom,Right"
+$creditLink.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
+$mainPanel.Controls.Add($creditLink)
 
 # ToolTip configuration
 $toolTip = New-Object System.Windows.Forms.ToolTip
@@ -4404,8 +4860,12 @@ $toolTip.AutoPopDelay = 5000
 $toolTip.InitialDelay = 500
 $toolTip.ReshowDelay  = 500
 $toolTip.ShowAlways   = $true
+$toolTip.SetToolTip($creditLink, "Visit https://jo-labs.net")
+$toolTip.SetToolTip($diagramPanel, "Live network path status (updates automatically as diagnostics run)")
 
-<#-----------------------------------------Right-Side Pop-Out Drawer (Live Status + Individual Tests)----------------------------------------#>
+<#-----------------------------------------Unified Right-Side Live Status & Quick-Run Drawer----------------------------------------#>
+# Single unified view (no separate Individual Tests tab): every test label is a clickable button
+# paired with its live colored Status & Time, plus Re-Run and Pop Out buttons in the header bar.
 $statusDrawerPanel = New-Object System.Windows.Forms.Panel
 $statusDrawerPanel.Dock        = "Right"
 $statusDrawerPanel.Width       = $script:DrawerWidth
@@ -4413,102 +4873,88 @@ $statusDrawerPanel.Visible     = $false
 $statusDrawerPanel.BorderStyle = "FixedSingle"
 $statusDrawerPanel.Padding     = New-Object System.Windows.Forms.Padding(4)
 
-$drawerTabs = New-Object System.Windows.Forms.TabControl
-$drawerTabs.Dock = "Fill"
+$drawerTopBar = New-Object System.Windows.Forms.Panel
+$drawerTopBar.Dock    = "Top"
+$drawerTopBar.Height  = 34
+$drawerTopBar.Padding = New-Object System.Windows.Forms.Padding(2, 2, 2, 4)
 
-# Tab 1: Live Status
-$tabLiveStatus = New-Object System.Windows.Forms.TabPage
-$tabLiveStatus.Text = "Live Status"
+$drawerTitleLabel = New-Object System.Windows.Forms.Label
+$drawerTitleLabel.Text      = "Live Status & Quick Run"
+$drawerTitleLabel.Location  = New-Object System.Drawing.Point(2, 6)
+$drawerTitleLabel.Size      = New-Object System.Drawing.Size(185, 20)
+$drawerTitleLabel.Font      = New-Object System.Drawing.Font("Segoe UI", 8.75, [System.Drawing.FontStyle]::Bold)
+$drawerTopBar.Controls.Add($drawerTitleLabel)
 
-$drawerHeaderLabel = New-Object System.Windows.Forms.Label
-$drawerHeaderLabel.Text      = "Double-click any test to run individually"
-$drawerHeaderLabel.Dock      = "Top"
-$drawerHeaderLabel.Height    = 22
-$drawerHeaderLabel.Font      = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
-$drawerHeaderLabel.TextAlign = "MiddleLeft"
-
-$statusListView = New-Object System.Windows.Forms.ListView
-$statusListView.Dock          = "Fill"
-$statusListView.View          = [System.Windows.Forms.View]::Details
-$statusListView.FullRowSelect = $true
-$statusListView.GridLines     = $true
-$statusListView.ShowGroups    = $true
-$statusListView.MultiSelect   = $false
-$statusListView.HideSelection = $false
-
-[void]$statusListView.Columns.Add("Test", 155)
-[void]$statusListView.Columns.Add("Status", 78)
-[void]$statusListView.Columns.Add("Time", 58)
-
-$script:StatusGroups   = @{}
-$script:StatusRowByKey = @{}
-foreach ($grpName in @("Physical Link", "GateWay", "DNS", "External", "Advanced")) {
-    $lvGroup = New-Object System.Windows.Forms.ListViewGroup($grpName, $grpName)
-    [void]$statusListView.Groups.Add($lvGroup)
-    $script:StatusGroups[$grpName] = $lvGroup
-}
-
-foreach ($entry in ($script:TestRegistry | Where-Object { $_.IncludeInIndividual })) {
-    $lvi = New-Object System.Windows.Forms.ListViewItem($entry.Name)
-    $lvi.UseItemStyleForSubItems = $false
-    [void]$lvi.SubItems.Add("Idle")
-    [void]$lvi.SubItems.Add("-")
-    $lvi.SubItems[1].ForeColor = [System.Drawing.Color]::DimGray
-    $lvi.SubItems[2].ForeColor = [System.Drawing.Color]::DimGray
-    $lvi.Tag = $entry
-    if ($script:StatusGroups.ContainsKey($entry.Group)) {
-        $lvi.Group = $script:StatusGroups[$entry.Group]
-    }
-    [void]$statusListView.Items.Add($lvi)
-    $script:StatusRowByKey[$entry.Command] = $lvi
-}
-
-$statusListView.Add_DoubleClick({
-    if ($script:RunState.IsRunning) { return }
-    if ($statusListView.SelectedItems.Count -gt 0) {
-        $entry = $statusListView.SelectedItems[0].Tag
-        if ($entry) {
-            Start-SingleTestRun -TestEntry $entry
-        }
-    }
-})
-
-$tabLiveStatus.Controls.Add($statusListView)
-$tabLiveStatus.Controls.Add($drawerHeaderLabel)
-
-# Tab 2: Individual Tests Sidebar (one-click launchers + Pop Out Window button)
-$tabIndividual = New-Object System.Windows.Forms.TabPage
-$tabIndividual.Text = "Individual Tests"
-
-$indTopBar = New-Object System.Windows.Forms.Panel
-$indTopBar.Dock   = "Top"
-$indTopBar.Height = 34
-$indTopBar.Padding = New-Object System.Windows.Forms.Padding(2)
+$script:ReRunButton = New-Object System.Windows.Forms.Button
+$script:ReRunButton.Text     = "Re-Run"
+$script:ReRunButton.Size     = New-Object System.Drawing.Size(66, 26)
+$script:ReRunButton.Location = New-Object System.Drawing.Point(194, 2)
+$script:ReRunButton.Anchor   = "Top,Right"
+$script:ReRunButton.Add_Click({ Invoke-ReRunLastTest })
+$toolTip.SetToolTip($script:ReRunButton, "Re-run the last executed test or suite (All Standard Tests by default).")
+$drawerTopBar.Controls.Add($script:ReRunButton)
 
 $popOutBtn = New-Object System.Windows.Forms.Button
-$popOutBtn.Text = "Pop Out to Separate Window"
-$popOutBtn.Dock = "Fill"
+$popOutBtn.Text     = "Pop Out"
+$popOutBtn.Size     = New-Object System.Drawing.Size(68, 26)
+$popOutBtn.Location = New-Object System.Drawing.Point(264, 2)
+$popOutBtn.Anchor   = "Top,Right"
 $popOutBtn.Add_Click({ Show-IndividualTestsWindow })
-$toolTip.SetToolTip($popOutBtn, "Opens Individual Tests in a separate floating window beside NetDiag.")
-$indTopBar.Controls.Add($popOutBtn)
+$toolTip.SetToolTip($popOutBtn, "Opens Live Status & Individual Tests in a separate floating window beside NetDiag.")
+$drawerTopBar.Controls.Add($popOutBtn)
 
-$indScrollPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$indScrollPanel.Dock          = "Fill"
-$indScrollPanel.FlowDirection = "TopDown"
-$indScrollPanel.WrapContents  = $false
-$indScrollPanel.AutoScroll    = $true
-$indScrollPanel.Padding       = New-Object System.Windows.Forms.Padding(4)
+$drawerColHeader = New-Object System.Windows.Forms.Panel
+$drawerColHeader.Dock      = "Top"
+$drawerColHeader.Height    = 20
+$drawerColHeader.BackColor = [System.Drawing.Color]::FromArgb(236, 240, 244)
 
-$script:RunControls = New-Object System.Collections.ArrayList
+$colTestLbl = New-Object System.Windows.Forms.Label
+$colTestLbl.Text     = "Test (Click to Run)"
+$colTestLbl.Location = New-Object System.Drawing.Point(6, 3)
+$colTestLbl.Size     = New-Object System.Drawing.Size(182, 15)
+$colTestLbl.Font     = New-Object System.Drawing.Font("Segoe UI", 7.75, [System.Drawing.FontStyle]::Bold)
+$drawerColHeader.Controls.Add($colTestLbl)
 
-function Populate-IndividualTestButtons {
+$colStatusLbl = New-Object System.Windows.Forms.Label
+$colStatusLbl.Text      = "Status"
+$colStatusLbl.Location  = New-Object System.Drawing.Point(190, 3)
+$colStatusLbl.Size      = New-Object System.Drawing.Size(70, 15)
+$colStatusLbl.TextAlign = "MiddleCenter"
+$colStatusLbl.Font      = New-Object System.Drawing.Font("Segoe UI", 7.75, [System.Drawing.FontStyle]::Bold)
+$drawerColHeader.Controls.Add($colStatusLbl)
+
+$colTimeLbl = New-Object System.Windows.Forms.Label
+$colTimeLbl.Text      = "Time"
+$colTimeLbl.Location  = New-Object System.Drawing.Point(262, 3)
+$colTimeLbl.Size      = New-Object System.Drawing.Size(50, 15)
+$colTimeLbl.TextAlign = "MiddleRight"
+$colTimeLbl.Font      = New-Object System.Drawing.Font("Segoe UI", 7.75, [System.Drawing.FontStyle]::Bold)
+$drawerColHeader.Controls.Add($colTimeLbl)
+
+$statusScrollPanel = New-Object System.Windows.Forms.FlowLayoutPanel
+$statusScrollPanel.Dock          = "Fill"
+$statusScrollPanel.FlowDirection = "TopDown"
+$statusScrollPanel.WrapContents  = $false
+$statusScrollPanel.AutoScroll    = $true
+$statusScrollPanel.Padding       = New-Object System.Windows.Forms.Padding(2, 2, 2, 8)
+
+$script:RunControls    = New-Object System.Collections.ArrayList
+$script:StatusRowByKey = @{}
+[void]$script:RunControls.Add($script:ReRunButton)
+
+function Populate-LiveStatusButtons {
     param(
         [System.Windows.Forms.FlowLayoutPanel]$Container,
         [System.Collections.ArrayList]$TrackList,
-        [int]$ButtonWidth = 280
+        [hashtable]$StatusMap,
+        [int]$RowWidth = 314
     )
 
-    $groups = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+    $btnWidth    = $RowWidth - 126
+    $statusLeft  = $btnWidth + 4
+    $timeLeft    = $statusLeft + 70
+    $groups      = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+
     foreach ($grpName in $groups) {
         $items = @($script:TestRegistry | Where-Object { $_.IncludeInIndividual -and $_.Group -eq $grpName })
         if ($items.Count -eq 0) { continue }
@@ -4516,66 +4962,94 @@ function Populate-IndividualTestButtons {
         $hdr = New-Object System.Windows.Forms.Label
         $hdr.Text      = if ($grpName -eq "Advanced") { "=== Advanced Tests ===" } else { "=== $grpName ===" }
         $hdr.AutoSize  = $false
-        $hdr.Width     = $ButtonWidth
-        $hdr.Height    = 20
-        $hdr.Font      = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+        $hdr.Width     = $RowWidth
+        $hdr.Height    = 19
+        $hdr.Font      = New-Object System.Drawing.Font("Segoe UI", 8.25, [System.Drawing.FontStyle]::Bold)
         $hdr.ForeColor = if ($grpName -eq "Advanced") { [System.Drawing.Color]::DarkSlateBlue } else { [System.Drawing.Color]::DimGray }
         $hdr.Margin    = New-Object System.Windows.Forms.Padding(2, 6, 2, 2)
         $Container.Controls.Add($hdr)
 
         foreach ($entry in $items) {
+            $row = New-Object System.Windows.Forms.Panel
+            $row.Size   = New-Object System.Drawing.Size($RowWidth, 27)
+            $row.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 1)
+
             $btn = New-Object System.Windows.Forms.Button
-            $btn.Size      = New-Object System.Drawing.Size($ButtonWidth, 28)
+            $btn.Location  = New-Object System.Drawing.Point(0, 0)
+            $btn.Size      = New-Object System.Drawing.Size($btnWidth, 25)
             $btn.Text      = $entry.Name
             $btn.TextAlign = "MiddleLeft"
-            $btn.Padding   = New-Object System.Windows.Forms.Padding(6, 0, 0, 0)
+            $btn.FlatStyle = "Standard"
+            $btn.Cursor    = [System.Windows.Forms.Cursors]::Hand
+            $btn.Font      = New-Object System.Drawing.Font("Segoe UI", 8.25)
+            $btn.Padding   = New-Object System.Windows.Forms.Padding(4, 0, 0, 0)
             $btn.Tag       = $entry
             $btn.Enabled   = (-not $script:RunState.IsRunning)
             $btn.Add_Click({
                 param($sender, $e)
                 Start-SingleTestRun -TestEntry $sender.Tag
             })
-            $toolTip.SetToolTip($btn, $entry.Description)
-            $Container.Controls.Add($btn)
+            $toolTip.SetToolTip($btn, "Click to run individually: $($entry.Description)")
+            $row.Controls.Add($btn)
             [void]$TrackList.Add($btn)
+
+            $lblStatus = New-Object System.Windows.Forms.Label
+            $lblStatus.Location  = New-Object System.Drawing.Point($statusLeft, 0)
+            $lblStatus.Size      = New-Object System.Drawing.Size(68, 25)
+            $lblStatus.Text      = "Idle"
+            $lblStatus.TextAlign = "MiddleCenter"
+            $lblStatus.Font      = New-Object System.Drawing.Font("Segoe UI", 7.75, [System.Drawing.FontStyle]::Bold)
+            $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
+            $row.Controls.Add($lblStatus)
+
+            $lblTime = New-Object System.Windows.Forms.Label
+            $lblTime.Location  = New-Object System.Drawing.Point($timeLeft, 0)
+            $lblTime.Size      = New-Object System.Drawing.Size(50, 25)
+            $lblTime.Text      = "-"
+            $lblTime.TextAlign = "MiddleRight"
+            $lblTime.Font      = New-Object System.Drawing.Font("Consolas", 8)
+            $lblTime.ForeColor = [System.Drawing.Color]::DimGray
+            $row.Controls.Add($lblTime)
+
+            $Container.Controls.Add($row)
+            $StatusMap[$entry.Command] = [PSCustomObject]@{
+                Button      = $btn
+                StatusLabel = $lblStatus
+                TimeLabel   = $lblTime
+                State       = "Idle"
+            }
         }
     }
 }
 
-$tabIndividual.Controls.Add($indScrollPanel)
-$tabIndividual.Controls.Add($indTopBar)
-
-[void]$drawerTabs.TabPages.Add($tabLiveStatus)
-[void]$drawerTabs.TabPages.Add($tabIndividual)
-$statusDrawerPanel.Controls.Add($drawerTabs)
+# Dock order inside drawer: Fill first, then Top strips in bottom-to-top order
+$statusDrawerPanel.Controls.Add($statusScrollPanel)
+$statusDrawerPanel.Controls.Add($drawerColHeader)
+$statusDrawerPanel.Controls.Add($drawerTopBar)
 
 function Set-StatusDrawerVisible {
     param(
         [bool]$Show,
-        [bool]$FromUser = $false,
-        [int]$TabIndex = -1
+        [bool]$FromUser = $false
     )
     if ($FromUser) {
         $script:UserClosedDrawer = (-not $Show)
-    }
-    if ($TabIndex -ge 0 -and $TabIndex -lt $drawerTabs.TabPages.Count) {
-        $drawerTabs.SelectedIndex = $TabIndex
     }
     if ($script:DrawerOpen -eq $Show) { return }
 
     $script:DrawerOpen = $Show
     if ($Show) {
-        $form.MinimumSize = New-Object System.Drawing.Size(($script:BaseFormWidth + $script:DrawerWidth), 660)
+        $form.MinimumSize = New-Object System.Drawing.Size(($script:BaseFormWidth + $script:DrawerWidth), $script:BaseFormHeight)
         $form.Width       = $form.Width + $script:DrawerWidth
         $statusDrawerPanel.Visible = $true
     } else {
         $statusDrawerPanel.Visible = $false
-        $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, 660)
+        $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
         $form.Width       = [Math]::Max($script:BaseFormWidth, ($form.Width - $script:DrawerWidth))
     }
 
     if ($script:ToggleDrawerButton) {
-        $script:ToggleDrawerButton.Text = if ($Show) { "<< Status & Tests" } else { "Status & Tests >>" }
+        $script:ToggleDrawerButton.Text = if ($Show) { "<< Live Status" } else { "Live Status >>" }
     }
     if ($script:ViewStatusMenuItem) {
         $script:ViewStatusMenuItem.Checked = $Show
@@ -4590,35 +5064,67 @@ function Show-IndividualTestsWindow {
     }
 
     $pop = New-Object System.Windows.Forms.Form
-    $pop.Text            = "NetDiag v$($script:NetDiagVersion) - Individual Tests"
-    $pop.Size            = New-Object System.Drawing.Size(320, 620)
-    $pop.MinimumSize     = New-Object System.Drawing.Size(280, 420)
+    $pop.Text            = "NetDiag v$($script:NetDiagVersion) - Live Status & Tests"
+    $pop.Size            = New-Object System.Drawing.Size(365, 650)
+    $pop.MinimumSize     = New-Object System.Drawing.Size(350, 440)
     $pop.StartPosition   = "Manual"
     $pop.Location        = New-Object System.Drawing.Point(($form.Location.X + $form.Width + 8), $form.Location.Y)
     $pop.FormBorderStyle = "SizableToolWindow"
+    if ($script:AppIcon) { $pop.Icon = $script:AppIcon }
+
+    $popTopBar = New-Object System.Windows.Forms.Panel
+    $popTopBar.Dock    = "Top"
+    $popTopBar.Height  = 34
+    $popTopBar.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 4)
 
     $popHeader = New-Object System.Windows.Forms.Label
-    $popHeader.Text      = "Click any test to run independently:"
-    $popHeader.Dock      = "Top"
-    $popHeader.Height    = 26
-    $popHeader.Padding   = New-Object System.Windows.Forms.Padding(8, 5, 4, 2)
-    $popHeader.Font      = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $popHeader.Text     = "Click any test to run individually:"
+    $popHeader.Location = New-Object System.Drawing.Point(6, 8)
+    $popHeader.Size     = New-Object System.Drawing.Size(230, 18)
+    $popHeader.Font     = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+    $popTopBar.Controls.Add($popHeader)
+
+    $popReRunBtn = New-Object System.Windows.Forms.Button
+    $popReRunBtn.Text     = "Re-Run"
+    $popReRunBtn.Size     = New-Object System.Drawing.Size(70, 25)
+    $popReRunBtn.Location = New-Object System.Drawing.Point(268, 4)
+    $popReRunBtn.Anchor   = "Top,Right"
+    $popReRunBtn.Enabled  = (-not $script:RunState.IsRunning)
+    $popReRunBtn.Add_Click({ Invoke-ReRunLastTest })
+    $toolTip.SetToolTip($popReRunBtn, "Re-run the last executed test or suite.")
+    $popTopBar.Controls.Add($popReRunBtn)
 
     $popFlow = New-Object System.Windows.Forms.FlowLayoutPanel
     $popFlow.Dock          = "Fill"
     $popFlow.FlowDirection = "TopDown"
     $popFlow.WrapContents  = $false
     $popFlow.AutoScroll    = $true
-    $popFlow.Padding       = New-Object System.Windows.Forms.Padding(8, 2, 8, 8)
+    $popFlow.Padding       = New-Object System.Windows.Forms.Padding(6, 2, 6, 8)
 
     $script:PopOutControls.Clear()
-    Populate-IndividualTestButtons -Container $popFlow -TrackList $script:PopOutControls -ButtonWidth 265
+    $script:PopOutStatusRows = @{}
+    [void]$script:PopOutControls.Add($popReRunBtn)
+    Populate-LiveStatusButtons -Container $popFlow -TrackList $script:PopOutControls -StatusMap $script:PopOutStatusRows -RowWidth 322
+
+    # Sync current live statuses from main drawer into newly opened pop-out window
+    foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+        if ($script:PopOutStatusRows.ContainsKey($cmdKey)) {
+            $src = $script:StatusRowByKey[$cmdKey]
+            $dst = $script:PopOutStatusRows[$cmdKey]
+            $dst.State                 = $src.State
+            $dst.StatusLabel.Text      = $src.StatusLabel.Text
+            $dst.StatusLabel.ForeColor = $src.StatusLabel.ForeColor
+            $dst.TimeLabel.Text        = $src.TimeLabel.Text
+            $dst.TimeLabel.ForeColor   = $src.TimeLabel.ForeColor
+        }
+    }
 
     $pop.Controls.Add($popFlow)
-    $pop.Controls.Add($popHeader)
+    $pop.Controls.Add($popTopBar)
 
     $pop.Add_FormClosed({
         $script:PopOutControls.Clear()
+        $script:PopOutStatusRows = @{}
         $script:PopOutForm = $null
     })
 
@@ -4633,12 +5139,22 @@ function Set-TestRowState {
         [string]$TimeText = "-",
         [System.Drawing.Color]$Color = [System.Drawing.Color]::Black
     )
-    if (-not $script:StatusRowByKey.ContainsKey($Command)) { return }
-    $lvi = $script:StatusRowByKey[$Command]
-    $lvi.SubItems[1].Text      = $StateText
-    $lvi.SubItems[1].ForeColor = $Color
-    $lvi.SubItems[2].Text      = $TimeText
-    $lvi.SubItems[2].ForeColor = $Color
+    if ($script:StatusRowByKey.ContainsKey($Command)) {
+        $row = $script:StatusRowByKey[$Command]
+        $row.State                 = $StateText
+        $row.StatusLabel.Text      = $StateText
+        $row.StatusLabel.ForeColor = $Color
+        $row.TimeLabel.Text        = $TimeText
+        $row.TimeLabel.ForeColor   = $Color
+    }
+    if ($script:PopOutStatusRows.ContainsKey($Command)) {
+        $prow = $script:PopOutStatusRows[$Command]
+        $prow.State                 = $StateText
+        $prow.StatusLabel.Text      = $StateText
+        $prow.StatusLabel.ForeColor = $Color
+        $prow.TimeLabel.Text        = $TimeText
+        $prow.TimeLabel.ForeColor   = $Color
+    }
 }
 
 function Reset-StatusPanelRows {
@@ -4650,9 +5166,14 @@ function Reset-StatusPanelRows {
     }
 }
 
-# Append colored text to output box (UI thread only)
+# Append styled & colored text to output box (UI thread only)
 function Write-OutputBox {
-    param($Text, $Color = "Black")
+    param(
+        $Text,
+        $Color = "Black",
+        [bool]$Bold = $false,
+        [bool]$Underline = $false
+    )
     if ($null -eq $Text) { return }
     $outputBox.SelectionStart  = $outputBox.TextLength
     $outputBox.SelectionLength = 0
@@ -4663,8 +5184,20 @@ function Write-OutputBox {
     } catch {
         $outputBox.SelectionColor = [System.Drawing.Color]::Black
     }
+
+    if ($Bold -and $Underline) {
+        $outputBox.SelectionFont = $script:FontBoldUnderline
+    } elseif ($Bold) {
+        $outputBox.SelectionFont = $script:FontBold
+    } elseif ($Underline) {
+        $outputBox.SelectionFont = $script:FontUnderline
+    } else {
+        $outputBox.SelectionFont = $script:FontRegular
+    }
+
     $outputBox.AppendText("$Text`r`n")
     $outputBox.SelectionColor = [System.Drawing.Color]::Black
+    $outputBox.SelectionFont  = $script:FontRegular
     $outputBox.ScrollToCaret()
 }
 
@@ -4674,6 +5207,16 @@ function Update-Progress {
     $clamped = [Math]::Max($progressBar.Minimum, [Math]::Min($progressBar.Maximum, $Value))
     $progressBar.Value = $clamped
     $statusLabel.Text  = "Status: $StatusText"
+}
+
+function Invoke-ReRunLastTest {
+    if ($script:RunState.IsRunning) { return }
+    if ($script:LastRunSpec) {
+        $spec = $script:LastRunSpec
+        Start-DiagnosticRun @spec
+    } else {
+        Start-SuiteRun
+    }
 }
 
 <#-----------------------------------------Phased Async Run Orchestrator----------------------------------------#>
@@ -4697,8 +5240,8 @@ $script:RunState = @{
 $script:UiTimer = New-Object System.Windows.Forms.Timer
 $script:UiTimer.Interval = 75
 
-# Populate drawer's Individual Tests tab now that $script:RunState is initialized
-Populate-IndividualTestButtons -Container $indScrollPanel -TrackList $script:RunControls -ButtonWidth 280
+# Populate unified Live Status & Quick-Run drawer now that $script:RunState is initialized
+Populate-LiveStatusButtons -Container $statusScrollPanel -TrackList $script:RunControls -StatusMap $script:StatusRowByKey -RowWidth 314
 
 function Set-TestButtonsEnabled {
     param([bool]$Enabled)
@@ -4734,6 +5277,7 @@ function Start-TaskBatch {
         $jobSw  = [System.Diagnostics.Stopwatch]::StartNew()
         $handle = $ps.BeginInvoke()
         Set-TestRowState -Command $def.Command -StateText "Running..." -TimeText "0.0s" -Color ([System.Drawing.Color]::RoyalBlue)
+        Update-DiagramCommandState -Command $def.Command -State "Running"
 
         [void]$jobs.Add([PSCustomObject]@{
             Name       = $def.Name
@@ -4782,12 +5326,27 @@ function Start-DiagnosticRun {
         Initialize-RunspacePool -MaxThreads $script:MaxThreads
     }
 
+    # Remember this run so the right-side Re-Run button can repeat it with one click
+    $script:LastRunSpec = @{
+        RunTitle          = $RunTitle
+        Phases            = $Phases
+        QueuedCommands    = $QueuedCommands
+        TotalTaskCount    = $TotalTaskCount
+        UseSharedContext  = $UseSharedContext
+        ShowSummaryDialog = $ShowSummaryDialog
+        HeaderText        = $HeaderText
+    }
+    $script:LastRunLabel = $RunTitle
+    if ($script:ReRunButton) {
+        $toolTip.SetToolTip($script:ReRunButton, "Re-run: $RunTitle")
+    }
+
     $effectiveTotal = if ($TotalTaskCount -gt 0) { $TotalTaskCount } else { $QueuedCommands.Count }
     if ($effectiveTotal -le 0) { $effectiveTotal = 1 }
 
     # Auto-pop out the Live Status drawer for multi-test runs unless user explicitly closed it
     if ($effectiveTotal -gt 1 -and -not $script:DrawerOpen -and -not $script:UserClosedDrawer) {
-        Set-StatusDrawerVisible -Show $true -FromUser $false -TabIndex 0
+        Set-StatusDrawerVisible -Show $true -FromUser $false
     }
 
     Reset-StatusPanelRows -QueuedCommands $QueuedCommands
@@ -4868,9 +5427,10 @@ function Complete-DiagnosticRun {
 
     if ($wasCancelled) {
         foreach ($cmdKey in $script:StatusRowByKey.Keys) {
-            $curState = $script:StatusRowByKey[$cmdKey].SubItems[1].Text
+            $curState = $script:StatusRowByKey[$cmdKey].State
             if ($curState -eq "Queued" -or $curState -eq "Cancelling" -or $curState -eq "Running...") {
                 Set-TestRowState -Command $cmdKey -StateText "Cancelled" -TimeText "-" -Color ([System.Drawing.Color]::DarkOrange)
+                Update-DiagramCommandState -Command $cmdKey -State "Idle"
             }
         }
         Write-OutputBox "`r`n=== $($script:RunState.RunTitle) Cancelled (${elapsedSec}s) ===`r`n" "DarkOrange"
@@ -4979,7 +5539,16 @@ $script:UiTimer.Add_Tick({
 
             if ($taskResult) {
                 foreach ($line in $taskResult.Lines) {
-                    Write-OutputBox $line.Text $line.Color
+                    $isBold  = $false
+                    $isUnder = $false
+                    if ($line -is [hashtable]) {
+                        if ($line.ContainsKey("Bold"))      { $isBold  = [bool]$line["Bold"] }
+                        if ($line.ContainsKey("Underline")) { $isUnder = [bool]$line["Underline"] }
+                    } elseif ($line.PSObject) {
+                        if ($line.PSObject.Properties["Bold"])      { $isBold  = [bool]$line.Bold }
+                        if ($line.PSObject.Properties["Underline"]) { $isUnder = [bool]$line.Underline }
+                    }
+                    Write-OutputBox -Text $line.Text -Color $line.Color -Bold $isBold -Underline $isUnder
                 }
                 Write-OutputBox "" "Black"
                 [void]$script:RunState.Results.Add($taskResult)
@@ -4988,15 +5557,20 @@ $script:UiTimer.Add_Tick({
                 $durLabel = ("{0:0.00}s" -f ($taskResult.DurationMs / 1000.0))
                 if ($taskResult.Skipped) {
                     Set-TestRowState -Command $job.Command -StateText "SKIPPED" -TimeText $durLabel -Color ([System.Drawing.Color]::DimGray)
+                    Update-DiagramCommandState -Command $job.Command -State "Idle"
                 } elseif (-not $taskResult.Passed) {
                     Set-TestRowState -Command $job.Command -StateText "FAILED" -TimeText $durLabel -Color ([System.Drawing.Color]::Firebrick)
+                    Update-DiagramCommandState -Command $job.Command -State "Failed"
                 } elseif ($hasWarn) {
                     Set-TestRowState -Command $job.Command -StateText "WARN" -TimeText $durLabel -Color ([System.Drawing.Color]::DarkOrange)
+                    Update-DiagramCommandState -Command $job.Command -State "Warn"
                 } else {
                     Set-TestRowState -Command $job.Command -StateText "PASSED" -TimeText $durLabel -Color ([System.Drawing.Color]::ForestGreen)
+                    Update-DiagramCommandState -Command $job.Command -State "Passed"
                 }
             } elseif ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled) {
                 Set-TestRowState -Command $job.Command -StateText "Cancelled" -TimeText ("{0:0.0}s" -f $job.Stopwatch.Elapsed.TotalSeconds) -Color ([System.Drawing.Color]::DarkOrange)
+                Update-DiagramCommandState -Command $job.Command -State "Idle"
             }
 
             $script:RunState.CompletedTasks++
@@ -5027,6 +5601,13 @@ $script:UiTimer.Add_Tick({
 <#-----------------------------------------Test Group Launchers----------------------------------------#>
 function Start-SingleTestRun {
     param([PSCustomObject]$TestEntry)
+    if ($TestEntry.Command -eq "Invoke-SiteTargetsTest") {
+        $sc = Get-NetDiagSiteConfig
+        if (-not $sc.Exists -or $sc.CustomTargets.Count -eq 0) {
+            Show-SiteConfigForm
+            return
+        }
+    }
     $task = @{ Name = $TestEntry.Name; Group = $TestEntry.Group; Command = $TestEntry.Command }
     Start-DiagnosticRun `
         -RunTitle $TestEntry.Name `
@@ -5355,6 +5936,444 @@ function Show-ExternalPortScanForm {
         -UseSharedContext $false
 }
 
+function Show-DHCPRenewStabilityDialog {
+    $staticAdapters = @(Get-StaticNetworkAdapters)
+    $staticText = if ($staticAdapters.Count -gt 0) {
+        "Static IP adapter(s) detected and preserved (not cleared): " + (($staticAdapters | ForEach-Object { $_.Name }) -join ", ")
+    } else {
+        "No static IP adapters detected. Only active DHCP adapters will be tested."
+    }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "DHCP Release/Renew Stability Check"
+    $dlg.Size            = New-Object System.Drawing.Size(445, 235)
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox     = $false
+    $dlg.MinimizeBox     = $false
+    $dlg.StartPosition   = "CenterParent"
+
+    $lblDesc = New-Object System.Windows.Forms.Label
+    $lblDesc.Text     = "Releases and renews DHCP leases on active DHCP adapters to detect rogue or inconsistent DHCP servers. Network connections will briefly interrupt during each cycle."
+    $lblDesc.Location = New-Object System.Drawing.Point(15, 14)
+    $lblDesc.Size     = New-Object System.Drawing.Size(400, 48)
+    $dlg.Controls.Add($lblDesc)
+
+    $lblStatic = New-Object System.Windows.Forms.Label
+    $lblStatic.Text      = $staticText
+    $lblStatic.Location  = New-Object System.Drawing.Point(15, 66)
+    $lblStatic.Size      = New-Object System.Drawing.Size(400, 34)
+    $lblStatic.ForeColor = if ($staticAdapters.Count -gt 0) { [System.Drawing.Color]::DarkOrange } else { [System.Drawing.Color]::DimGray }
+    $dlg.Controls.Add($lblStatic)
+
+    $lblCycles = New-Object System.Windows.Forms.Label
+    $lblCycles.Text     = "Number of Release/Renew Cycles (1-10):"
+    $lblCycles.Location = New-Object System.Drawing.Point(15, 114)
+    $lblCycles.AutoSize = $true
+    $dlg.Controls.Add($lblCycles)
+
+    $numCycles = New-Object System.Windows.Forms.NumericUpDown
+    $numCycles.Location = New-Object System.Drawing.Point(255, 111)
+    $numCycles.Size     = New-Object System.Drawing.Size(70, 22)
+    $numCycles.Minimum  = 1
+    $numCycles.Maximum  = 10
+    $numCycles.Value    = 2
+    $dlg.Controls.Add($numCycles)
+
+    $btnRun = New-Object System.Windows.Forms.Button
+    $btnRun.Text         = "Run Check"
+    $btnRun.Location     = New-Object System.Drawing.Point(245, 154)
+    $btnRun.Size         = New-Object System.Drawing.Size(85, 28)
+    $btnRun.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton    = $btnRun
+    $dlg.Controls.Add($btnRun)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text         = "Cancel"
+    $btnCancel.Location     = New-Object System.Drawing.Point(335, 154)
+    $btnCancel.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton       = $btnCancel
+    $dlg.Controls.Add($btnCancel)
+
+    if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) {
+        $dlg.Dispose()
+        return
+    }
+
+    $cycles = [int]$numCycles.Value
+    $dlg.Dispose()
+
+    $task = @{
+        Name       = "DHCP Renew Consistency"
+        Group      = "Physical Link"
+        Command    = "Invoke-DHCPRenewConsistencyTest"
+        Parameters = @{ Cycles = $cycles }
+    }
+    Start-DiagnosticRun `
+        -RunTitle "DHCP Renew Consistency ($cycles cycles)" `
+        -Phases @(,@($task)) `
+        -QueuedCommands @("Invoke-DHCPRenewConsistencyTest") `
+        -TotalTaskCount 1 `
+        -UseSharedContext $false
+}
+
+function Show-SiteConfigForm {
+    $siteCfg   = Get-NetDiagSiteConfig
+    $usingAuto = $false
+    $targets   = @()
+    if ($siteCfg.Exists -and $siteCfg.CustomTargets -and $siteCfg.CustomTargets.Count -gt 0) {
+        $targets = @($siteCfg.CustomTargets)
+    } else {
+        $targets   = @(Get-DiscoveredSiteTargets)
+        $usingAuto = $true
+    }
+
+    $defaultSiteName = $siteCfg.SiteName
+    if ($usingAuto -and ($defaultSiteName -eq "Default Site" -or [string]::IsNullOrWhiteSpace($defaultSiteName))) {
+        try {
+            $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+            if ($cs -and $cs.Domain -and $cs.Domain -ne "WORKGROUP") {
+                $defaultSiteName = $cs.Domain
+            } else {
+                $defaultSiteName = "$env:COMPUTERNAME Local Site"
+            }
+        } catch {
+            $defaultSiteName = "Local Site"
+        }
+    }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "Site Config & Device Targets"
+    $dlg.Size            = New-Object System.Drawing.Size(600, 445)
+    $dlg.MinimumSize     = New-Object System.Drawing.Size(560, 400)
+    $dlg.FormBorderStyle = "Sizable"
+    $dlg.StartPosition   = "CenterParent"
+
+    $lblBanner = New-Object System.Windows.Forms.Label
+    $lblBanner.Location  = New-Object System.Drawing.Point(14, 10)
+    $lblBanner.Size      = New-Object System.Drawing.Size(556, 30)
+    $lblBanner.Anchor    = "Top,Left,Right"
+    $lblBanner.ForeColor = if ($usingAuto) { [System.Drawing.Color]::DarkSlateBlue } else { [System.Drawing.Color]::ForestGreen }
+    $lblBanner.Text      = if ($usingAuto) {
+        "Pre-populated with auto-discovered local devices in priority order (Gateway, DNS, AD DC, DHCP). Edit or reorder rows, then run portably or optionally save."
+    } else {
+        "Loaded saved site config: $($siteCfg.ConfigPath)"
+    }
+    $dlg.Controls.Add($lblBanner)
+
+    $lblSite = New-Object System.Windows.Forms.Label
+    $lblSite.Text     = "Site Name:"
+    $lblSite.Location = New-Object System.Drawing.Point(14, 48)
+    $lblSite.AutoSize = $true
+    $dlg.Controls.Add($lblSite)
+
+    $txtSite = New-Object System.Windows.Forms.TextBox
+    $txtSite.Location = New-Object System.Drawing.Point(92, 45)
+    $txtSite.Size     = New-Object System.Drawing.Size(195, 22)
+    $txtSite.Text     = $defaultSiteName
+    $dlg.Controls.Add($txtSite)
+
+    $lblSip = New-Object System.Windows.Forms.Label
+    $lblSip.Text     = "VoIP SIP Server (opt.):"
+    $lblSip.Location = New-Object System.Drawing.Point(298, 48)
+    $lblSip.AutoSize = $true
+    $dlg.Controls.Add($lblSip)
+
+    $txtSip = New-Object System.Windows.Forms.TextBox
+    $txtSip.Location = New-Object System.Drawing.Point(425, 45)
+    $txtSip.Size     = New-Object System.Drawing.Size(145, 22)
+    $txtSip.Anchor   = "Top,Left,Right"
+    $txtSip.Text     = if ($siteCfg.VoipSipServer) { $siteCfg.VoipSipServer } else { "" }
+    $dlg.Controls.Add($txtSip)
+
+    $grid = New-Object System.Windows.Forms.DataGridView
+    $grid.Location                  = New-Object System.Drawing.Point(14, 78)
+    $grid.Size                      = New-Object System.Drawing.Size(470, 265)
+    $grid.Anchor                    = "Top,Bottom,Left,Right"
+    $grid.AllowUserToAddRows        = $true
+    $grid.AllowUserToDeleteRows     = $true
+    $grid.AutoSizeColumnsMode       = "Fill"
+    $grid.RowHeadersWidth           = 26
+    $grid.SelectionMode             = "FullRowSelect"
+    $grid.MultiSelect               = $false
+    $grid.BackgroundColor           = [System.Drawing.Color]::White
+
+    [void]$grid.Columns.Add("colName", "Device / Label")
+    [void]$grid.Columns.Add("colHost", "Host or IP")
+    [void]$grid.Columns.Add("colPort", "TCP Port (0=Ping)")
+    $grid.Columns[0].FillWeight = 40
+    $grid.Columns[1].FillWeight = 40
+    $grid.Columns[2].FillWeight = 20
+
+    foreach ($t in $targets) {
+        $pVal = if ($null -ne $t.Port) { [int]$t.Port } else { 0 }
+        [void]$grid.Rows.Add("$($t.Name)", "$($t.Host)", "$pVal")
+    }
+    $dlg.Controls.Add($grid)
+
+    # Side reorder & rediscover buttons
+    $btnUp = New-Object System.Windows.Forms.Button
+    $btnUp.Text     = "Move Up"
+    $btnUp.Location = New-Object System.Drawing.Point(492, 78)
+    $btnUp.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnUp.Anchor   = "Top,Right"
+    $btnUp.Add_Click({
+        if ($grid.CurrentRow -and -not $grid.CurrentRow.IsNewRow) {
+            $idx = $grid.CurrentRow.Index
+            if ($idx -gt 0) {
+                $v0 = $grid.Rows[$idx].Cells[0].Value
+                $v1 = $grid.Rows[$idx].Cells[1].Value
+                $v2 = $grid.Rows[$idx].Cells[2].Value
+                $grid.Rows.RemoveAt($idx)
+                $grid.Rows.Insert(($idx - 1), [object[]]@($v0, $v1, $v2))
+                $grid.ClearSelection()
+                $grid.Rows[$idx - 1].Selected = $true
+                $grid.CurrentCell = $grid.Rows[$idx - 1].Cells[0]
+            }
+        }
+    })
+    $dlg.Controls.Add($btnUp)
+
+    $btnDown = New-Object System.Windows.Forms.Button
+    $btnDown.Text     = "Move Down"
+    $btnDown.Location = New-Object System.Drawing.Point(492, 112)
+    $btnDown.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnDown.Anchor   = "Top,Right"
+    $btnDown.Add_Click({
+        if ($grid.CurrentRow -and -not $grid.CurrentRow.IsNewRow) {
+            $idx = $grid.CurrentRow.Index
+            $maxIdx = $grid.Rows.Count - 2 # exclude trailing new row
+            if ($idx -lt $maxIdx) {
+                $v0 = $grid.Rows[$idx].Cells[0].Value
+                $v1 = $grid.Rows[$idx].Cells[1].Value
+                $v2 = $grid.Rows[$idx].Cells[2].Value
+                $grid.Rows.RemoveAt($idx)
+                $grid.Rows.Insert(($idx + 1), [object[]]@($v0, $v1, $v2))
+                $grid.ClearSelection()
+                $grid.Rows[$idx + 1].Selected = $true
+                $grid.CurrentCell = $grid.Rows[$idx + 1].Cells[0]
+            }
+        }
+    })
+    $dlg.Controls.Add($btnDown)
+
+    $btnRediscover = New-Object System.Windows.Forms.Button
+    $btnRediscover.Text     = "Rediscover"
+    $btnRediscover.Location = New-Object System.Drawing.Point(492, 154)
+    $btnRediscover.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnRediscover.Anchor   = "Top,Right"
+    $btnRediscover.Add_Click({
+        $fresh = @(Get-DiscoveredSiteTargets)
+        $grid.Rows.Clear()
+        foreach ($ft in $fresh) {
+            [void]$grid.Rows.Add("$($ft.Name)", "$($ft.Host)", "$([int]$ft.Port)")
+        }
+        $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
+        $lblBanner.Text = "Rediscovered $($fresh.Count) local device(s) in priority order."
+    })
+    $dlg.Controls.Add($btnRediscover)
+
+    $script:SiteDlgAction  = "Cancel"
+    $script:SiteDlgTargets = @()
+    $script:SiteDlgName    = ""
+
+    $readGridTargets = {
+        $grid.EndEdit()
+        $collected = New-Object System.Collections.ArrayList
+        foreach ($row in $grid.Rows) {
+            if ($row.IsNewRow) { continue }
+            $hRaw = if ($null -ne $row.Cells[1].Value) { $row.Cells[1].Value.ToString().Trim() } else { "" }
+            if ([string]::IsNullOrWhiteSpace($hRaw)) { continue }
+            $nRaw = if ($null -ne $row.Cells[0].Value) { $row.Cells[0].Value.ToString().Trim() } else { $hRaw }
+            if ([string]::IsNullOrWhiteSpace($nRaw)) { $nRaw = $hRaw }
+            $pParsed = 0
+            $pRaw = if ($null -ne $row.Cells[2].Value) { $row.Cells[2].Value.ToString().Trim() } else { "0" }
+            [void][int]::TryParse($pRaw, [ref]$pParsed)
+            if ($pParsed -lt 0 -or $pParsed -gt 65535) { $pParsed = 0 }
+            [void]$collected.Add([PSCustomObject]@{ Name = $nRaw; Host = $hRaw; Port = $pParsed })
+        }
+        return $collected.ToArray()
+    }
+
+    $btnRunPortable = New-Object System.Windows.Forms.Button
+    $btnRunPortable.Text     = "Run Test (Portable / No Save)"
+    $btnRunPortable.Location = New-Object System.Drawing.Point(14, 356)
+    $btnRunPortable.Size     = New-Object System.Drawing.Size(185, 30)
+    $btnRunPortable.Anchor   = "Bottom,Left"
+    $btnRunPortable.Add_Click({
+        $parsed = @(& $readGridTargets)
+        if ($parsed.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show("Add at least one target Host/IP to test.", "Site Config")
+            return
+        }
+        $script:SiteDlgTargets = $parsed
+        $script:SiteDlgName    = $txtSite.Text.Trim()
+        $script:SiteDlgAction  = "Run"
+        $dlg.DialogResult      = [System.Windows.Forms.DialogResult]::OK
+        $dlg.Close()
+    })
+    $dlg.Controls.Add($btnRunPortable)
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text     = "Save netdiag-site.json"
+    $btnSave.Location = New-Object System.Drawing.Point(208, 356)
+    $btnSave.Size     = New-Object System.Drawing.Size(155, 30)
+    $btnSave.Anchor   = "Bottom,Left"
+    $btnSave.Add_Click({
+        $parsed = @(& $readGridTargets)
+        try {
+            $savedPath = Save-NetDiagSiteConfig `
+                -SiteName $txtSite.Text.Trim() `
+                -CustomTargets $parsed `
+                -ExternalScanPorts $siteCfg.ExternalScanPorts `
+                -VoipSipServer $txtSip.Text.Trim() `
+                -DhcpBaselinePath $siteCfg.DhcpBaselinePath
+            $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
+            $lblBanner.Text = "Saved site config to: $savedPath"
+            Write-OutputBox "Saved site config to: $savedPath" "Blue"
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Failed to save site config: $($_.Exception.Message)", "Site Config")
+        }
+    })
+    $dlg.Controls.Add($btnSave)
+
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text         = "Close"
+    $btnClose.Location     = New-Object System.Drawing.Point(490, 356)
+    $btnClose.Size         = New-Object System.Drawing.Size(80, 30)
+    $btnClose.Anchor       = "Bottom,Right"
+    $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton      = $btnClose
+    $dlg.Controls.Add($btnClose)
+
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+
+    if ($script:SiteDlgAction -eq "Run" -and $script:SiteDlgTargets.Count -gt 0) {
+        $sn   = if ($script:SiteDlgName) { $script:SiteDlgName } else { "Site Devices" }
+        $task = @{
+            Name       = "Site Devices"
+            Group      = "Advanced"
+            Command    = "Invoke-SiteTargetsTest"
+            Parameters = @{ CustomTargets = $script:SiteDlgTargets; SiteName = $sn }
+        }
+        Start-DiagnosticRun `
+            -RunTitle "Site Devices ($sn)" `
+            -Phases @(,@($task)) `
+            -QueuedCommands @("Invoke-SiteTargetsTest") `
+            -TotalTaskCount 1 `
+            -UseSharedContext $false
+    }
+}
+
+function Show-CreditsDialog {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "About NetDiag"
+    $dlg.Size            = New-Object System.Drawing.Size(400, 235)
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox     = $false
+    $dlg.MinimizeBox     = $false
+    $dlg.StartPosition   = "CenterParent"
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text     = "NetDiag v$($script:NetDiagVersion) (Multi-Threaded)"
+    $lblTitle.Font     = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
+    $lblTitle.Location = New-Object System.Drawing.Point(18, 16)
+    $lblTitle.AutoSize = $true
+    $dlg.Controls.Add($lblTitle)
+
+    $lblDev = New-Object System.Windows.Forms.Label
+    $lblDev.Text     = "Developed by Jo-Labs"
+    $lblDev.Location = New-Object System.Drawing.Point(18, 46)
+    $lblDev.AutoSize = $true
+    $dlg.Controls.Add($lblDev)
+
+    $lblWebPrefix = New-Object System.Windows.Forms.Label
+    $lblWebPrefix.Text     = "Website:"
+    $lblWebPrefix.Location = New-Object System.Drawing.Point(18, 72)
+    $lblWebPrefix.AutoSize = $true
+    $dlg.Controls.Add($lblWebPrefix)
+
+    $lnkWeb = New-Object System.Windows.Forms.LinkLabel
+    $lnkWeb.Text     = "https://jo-labs.net"
+    $lnkWeb.Location = New-Object System.Drawing.Point(78, 72)
+    $lnkWeb.AutoSize = $true
+    $lnkWeb.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
+    $dlg.Controls.Add($lnkWeb)
+
+    $lblRepoPrefix = New-Object System.Windows.Forms.Label
+    $lblRepoPrefix.Text     = "GitHub:"
+    $lblRepoPrefix.Location = New-Object System.Drawing.Point(18, 96)
+    $lblRepoPrefix.AutoSize = $true
+    $dlg.Controls.Add($lblRepoPrefix)
+
+    $lnkRepo = New-Object System.Windows.Forms.LinkLabel
+    $lnkRepo.Text     = "https://github.com/Jonathan-Bullock/Net-Diag"
+    $lnkRepo.Location = New-Object System.Drawing.Point(78, 96)
+    $lnkRepo.AutoSize = $true
+    $lnkRepo.Add_LinkClicked({ Open-NetDiagUrl -Url "https://github.com/Jonathan-Bullock/Net-Diag" })
+    $dlg.Controls.Add($lnkRepo)
+
+    $lblWanPrefix = New-Object System.Windows.Forms.Label
+    $lblWanPrefix.Text     = "WAN IP Resolution:"
+    $lblWanPrefix.Location = New-Object System.Drawing.Point(18, 126)
+    $lblWanPrefix.AutoSize = $true
+    $dlg.Controls.Add($lblWanPrefix)
+
+    $lnkIpInfo = New-Object System.Windows.Forms.LinkLabel
+    $lnkIpInfo.Text     = "https://ipinfo.io"
+    $lnkIpInfo.Location = New-Object System.Drawing.Point(132, 126)
+    $lnkIpInfo.AutoSize = $true
+    $lnkIpInfo.Add_LinkClicked({ Open-NetDiagUrl -Url "https://ipinfo.io" })
+    $dlg.Controls.Add($lnkIpInfo)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text         = "OK"
+    $btnOk.Location     = New-Object System.Drawing.Point(290, 158)
+    $btnOk.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton   = $btnOk
+    $dlg.Controls.Add($btnOk)
+
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+function Show-DonationsDialog {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "Support Jo-Labs"
+    $dlg.Size            = New-Object System.Drawing.Size(380, 170)
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox     = $false
+    $dlg.MinimizeBox     = $false
+    $dlg.StartPosition   = "CenterParent"
+
+    $lblMsg = New-Object System.Windows.Forms.Label
+    $lblMsg.Text     = "Support for Jo-Labs is appreciated! Visit our website for updates and support information:"
+    $lblMsg.Location = New-Object System.Drawing.Point(18, 16)
+    $lblMsg.Size     = New-Object System.Drawing.Size(335, 36)
+    $dlg.Controls.Add($lblMsg)
+
+    $lnkSite = New-Object System.Windows.Forms.LinkLabel
+    $lnkSite.Text     = "https://jo-labs.net"
+    $lnkSite.Location = New-Object System.Drawing.Point(18, 60)
+    $lnkSite.AutoSize = $true
+    $lnkSite.Font     = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+    $lnkSite.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
+    $dlg.Controls.Add($lnkSite)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text         = "OK"
+    $btnOk.Location     = New-Object System.Drawing.Point(272, 92)
+    $btnOk.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton   = $btnOk
+    $dlg.Controls.Add($btnOk)
+
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
 <#-----------------------------------------Optional Outage Alert Monitor (Issue #14)----------------------------------------#>
 $script:OutageMonitorEnabled = $false
 $script:LastNetworkAvailable = $true
@@ -5390,7 +6409,7 @@ function Set-OutageMonitorEnabled {
         }
         if (-not $script:TrayIcon) {
             $script:TrayIcon         = New-Object System.Windows.Forms.NotifyIcon
-            $script:TrayIcon.Icon    = [System.Drawing.SystemIcons]::Information
+            $script:TrayIcon.Icon    = if ($script:AppIcon) { $script:AppIcon } else { [System.Drawing.SystemIcons]::Information }
             $script:TrayIcon.Text    = "NetDiag v$($script:NetDiagVersion) Outage Monitor"
             $script:TrayIcon.Visible = $true
             $script:TrayIcon.Add_BalloonTipClicked({
@@ -5517,56 +6536,33 @@ $switchDhcpItem.Add_Click({
 [void]$script:RunControls.Add($switchDhcpItem)
 
 $dhcpRenewItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$dhcpRenewItem.Text        = "DHCP Release/Renew Stability Check"
-$dhcpRenewItem.ToolTipText = "Releases and renews DHCP leases twice to verify consistent DHCP server, subnet mask, and gateway (skips static NICs)."
-$dhcpRenewItem.Add_Click({
-    $staticAdapters = @(Get-StaticNetworkAdapters)
-    $staticNote = if ($staticAdapters.Count -gt 0) {
-        "`n`nStatic IP adapter(s) detected and will NOT be cleared: $(($staticAdapters | ForEach-Object { $_.Name }) -join ', ')"
-    } else { "" }
-
-    $confirm = [System.Windows.Forms.MessageBox]::Show(
-        "This test will briefly release and renew DHCP leases twice on active DHCP adapters to detect rogue/inconsistent DHCP servers. Network connections will briefly interrupt.$staticNote`n`nContinue?",
-        "DHCP Release/Renew Stability Check",
-        [System.Windows.Forms.MessageBoxButtons]::YesNo,
-        [System.Windows.Forms.MessageBoxIcon]::Question
-    )
-    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-
-    $task = @{ Name = "DHCP Renew Consistency"; Group = "Physical Link"; Command = "Invoke-DHCPRenewConsistencyTest" }
-    Start-DiagnosticRun `
-        -RunTitle "DHCP Renew Consistency" `
-        -Phases @(,@($task)) `
-        -QueuedCommands @("Invoke-DHCPRenewConsistencyTest") `
-        -TotalTaskCount 1 `
-        -UseSharedContext $false
-})
+$dhcpRenewItem.Text        = "DHCP Release/Renew Stability Check..."
+$dhcpRenewItem.ToolTipText = "Releases and renews DHCP leases (1 to 10 cycles) to verify consistent DHCP server, subnet mask, and gateway (skips static NICs)."
+$dhcpRenewItem.Add_Click({ Show-DHCPRenewStabilityDialog })
 [void]$script:RunControls.Add($dhcpRenewItem)
 
 $dhcpUtilsMenu.DropDownItems.Add($switchDhcpItem) | Out-Null
 $dhcpUtilsMenu.DropDownItems.Add($dhcpRenewItem)  | Out-Null
 
-# 1e. Optional Site Config submenu (Issue #8 - zero-footprint unless user opts in)
+# 1e. Optional Site Config submenu (Issue #8 - pre-populated from local discovery, zero-footprint unless saved)
 $siteConfigMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $siteConfigMenu.Text = "Optional Site Config"
 
-$openSiteCfgItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$openSiteCfgItem.Text        = "Create / Edit Site Config (netdiag-site.json)"
-$openSiteCfgItem.ToolTipText = "Optional: creates a local netdiag-site.json to define site-specific devices or a custom SIP server."
-$openSiteCfgItem.Add_Click({
-    try {
-        $cfgPath = Initialize-NetDiagSiteConfigFile
-        Write-OutputBox "Site config file: $cfgPath" "Blue"
-        Start-Process -FilePath "notepad.exe" -ArgumentList "`"$cfgPath`""
-    } catch {
-        [System.Windows.Forms.MessageBox]::Show("Could not open site config: $($_.Exception.Message)", "Site Config")
-    }
-})
+$configSiteItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$configSiteItem.Text        = "Configure && Run Site Devices..."
+$configSiteItem.ToolTipText = "Opens the Site Config dialog pre-populated with discovered local devices (run portably or save to netdiag-site.json)."
+$configSiteItem.Add_Click({ Show-SiteConfigForm })
+[void]$script:RunControls.Add($configSiteItem)
 
 $runSiteTestsItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $runSiteTestsItem.Text        = "Run Site Devices Test"
-$runSiteTestsItem.ToolTipText = "Tests custom devices/ports defined in netdiag-site.json."
+$runSiteTestsItem.ToolTipText = "Tests saved site targets (or opens the pre-populated Site Config form if none are saved yet)."
 $runSiteTestsItem.Add_Click({
+    $sc = Get-NetDiagSiteConfig
+    if (-not $sc.Exists -or $sc.CustomTargets.Count -eq 0) {
+        Show-SiteConfigForm
+        return
+    }
     $task = @{ Name = "Site Devices"; Group = "Advanced"; Command = "Invoke-SiteTargetsTest" }
     Start-DiagnosticRun `
         -RunTitle "Site Devices" `
@@ -5577,8 +6573,22 @@ $runSiteTestsItem.Add_Click({
 })
 [void]$script:RunControls.Add($runSiteTestsItem)
 
-$siteConfigMenu.DropDownItems.Add($openSiteCfgItem)  | Out-Null
+$openSiteJsonItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$openSiteJsonItem.Text        = "Edit netdiag-site.json in Notepad"
+$openSiteJsonItem.ToolTipText = "Optional: creates/opens netdiag-site.json directly in Notepad."
+$openSiteJsonItem.Add_Click({
+    try {
+        $cfgPath = Initialize-NetDiagSiteConfigFile
+        Write-OutputBox "Site config file: $cfgPath" "Blue"
+        Start-Process -FilePath "notepad.exe" -ArgumentList "`"$cfgPath`""
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Could not open site config: $($_.Exception.Message)", "Site Config")
+    }
+})
+
+$siteConfigMenu.DropDownItems.Add($configSiteItem)   | Out-Null
 $siteConfigMenu.DropDownItems.Add($runSiteTestsItem) | Out-Null
+$siteConfigMenu.DropDownItems.Add($openSiteJsonItem) | Out-Null
 
 # 1f. Flush DNS Cache
 $flushDnsItem = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -5705,45 +6715,34 @@ $advancedMenu.DropDownItems.Add($script:InstallSeparator) | Out-Null
 $advancedMenu.DropDownItems.Add($script:InstallMenuItem)  | Out-Null
 Update-InstallMenuVisibility
 
-# 2. View Menu (Side Drawer + Pop-Out Individual Tests Window)
+# 2. View Menu (Unified Live Status Sidebar + Pop-Out Window)
 $viewMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $viewMenu.Text = "&View"
 
 $script:ViewStatusMenuItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$script:ViewStatusMenuItem.Text    = "Status && Individual Tests Sidebar"
+$script:ViewStatusMenuItem.Text    = "Live Status Sidebar"
 $script:ViewStatusMenuItem.Checked = $false
 $script:ViewStatusMenuItem.Add_Click({
     Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
 })
 
-$viewIndSidebarItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$viewIndSidebarItem.Text = "Open Individual Tests Tab"
-$viewIndSidebarItem.Add_Click({
-    Set-StatusDrawerVisible -Show $true -FromUser $true -TabIndex 1
-})
-
 $viewPopOutItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$viewPopOutItem.Text        = "Pop Out Individual Tests Window"
-$viewPopOutItem.ToolTipText = "Opens all individual tests in a separate floating window beside NetDiag."
+$viewPopOutItem.Text        = "Pop Out Live Status && Tests Window"
+$viewPopOutItem.ToolTipText = "Opens Live Status & clickable test buttons in a separate floating window beside NetDiag."
 $viewPopOutItem.Add_Click({ Show-IndividualTestsWindow })
 
 $viewMenu.DropDownItems.Add($script:ViewStatusMenuItem) | Out-Null
-$viewMenu.DropDownItems.Add($viewIndSidebarItem)        | Out-Null
 $viewMenu.DropDownItems.Add($viewPopOutItem)            | Out-Null
 
-# 3. Credits Menu
+# 3. Credits Menu (clickable website links)
 $creditsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $creditsMenu.Text = "&Credits"
-$creditsMenu.Add_Click({
-    [System.Windows.Forms.MessageBox]::Show("NetDiag v$($script:NetDiagVersion) (Multi-Threaded)`nDeveloped by Jo-Labs`nWeb: jo-labs.tech`n`nWAN IP Resolution by ipinfo.io", "About NetDiag")
-})
+$creditsMenu.Add_Click({ Show-CreditsDialog })
 
-# 4. Donations Menu
+# 4. Donations Menu (clickable website link)
 $donationsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $donationsMenu.Text = "&Donations"
-$donationsMenu.Add_Click({
-    [System.Windows.Forms.MessageBox]::Show("Support for Jo-Labs is appreciated! Link coming soon.", "Donations")
-})
+$donationsMenu.Add_Click({ Show-DonationsDialog })
 
 $menuStrip.Items.Add($advancedMenu)  | Out-Null
 $menuStrip.Items.Add($viewMenu)      | Out-Null
@@ -5806,37 +6805,29 @@ $clearButton.Add_Click({
         foreach ($cmdKey in $script:StatusRowByKey.Keys) {
             Set-TestRowState -Command $cmdKey -StateText "Idle" -TimeText "-" -Color ([System.Drawing.Color]::DimGray)
         }
+        Reset-DiagramState
         Update-Progress -Value 0 -StatusText "Idle (Threads: $($script:MaxThreads))"
     }
 })
 $buttonPanel.Controls.Add($clearButton)
-$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window and resets status indicators.")
+$toolTip.SetToolTip($clearButton, "Clears the diagnostic output window and resets live status indicators & network diagram.")
 
-# Pop-Out Status & Individual Tests drawer toggle button
+# Unified Live Status & Quick-Run drawer toggle button
 $script:ToggleDrawerButton = New-Object System.Windows.Forms.Button
 $script:ToggleDrawerButton.Size = New-Object System.Drawing.Size(130, 35)
-$script:ToggleDrawerButton.Text = "Status & Tests >>"
+$script:ToggleDrawerButton.Text = "Live Status >>"
 $script:ToggleDrawerButton.TextAlign = "MiddleCenter"
 $script:ToggleDrawerButton.Add_Click({
     Set-StatusDrawerVisible -Show (-not $script:DrawerOpen) -FromUser $true
 })
 $buttonPanel.Controls.Add($script:ToggleDrawerButton)
-$toolTip.SetToolTip($script:ToggleDrawerButton, "Opens or collapses the right-side Live Status & Individual Tests sidebar.")
-
-# Pop Out Individual Tests floating window button
-$popOutMainButton = New-Object System.Windows.Forms.Button
-$popOutMainButton.Size = New-Object System.Drawing.Size(130, 35)
-$popOutMainButton.Text = "Individual Tests"
-$popOutMainButton.TextAlign = "MiddleCenter"
-$popOutMainButton.Add_Click({ Show-IndividualTestsWindow })
-$buttonPanel.Controls.Add($popOutMainButton)
-$toolTip.SetToolTip($popOutMainButton, "Pops out all Standard and Advanced tests into a floating window to run individually.")
+$toolTip.SetToolTip($script:ToggleDrawerButton, "Opens or collapses the right-side Live Status sidebar with clickable individual test buttons, Re-Run, and Pop Out.")
 
 <#-----------------------------------------Lifecycle & Startup----------------------------------------#>
 # Pre-warm the RunspacePool on startup so the first button click executes immediately
 Initialize-RunspacePool -MaxThreads $script:MaxThreads
 
-# Cleanly stop background jobs, timers, tray icon, pop-out window, and RunspacePool on window close
+# Cleanly stop background jobs, timers, tray icon, pop-out window, cached fonts, and RunspacePool on window close
 $form.Add_FormClosed({
     $wasRunning = $script:RunState.IsRunning
     try { Stop-DiagnosticRun } catch { }
@@ -5844,6 +6835,10 @@ $form.Add_FormClosed({
     try { $script:OutageTimer.Stop(); $script:OutageTimer.Dispose() } catch { }
     try { if ($script:TrayIcon) { $script:TrayIcon.Visible = $false; $script:TrayIcon.Dispose() } } catch { }
     try { if ($script:PopOutForm -and -not $script:PopOutForm.IsDisposed) { $script:PopOutForm.Close() } } catch { }
+    foreach ($fnt in @($script:FontRegular, $script:FontBold, $script:FontUnderline, $script:FontBoldUnderline, $script:DiagramTitleFont, $script:DiagramSubFont)) {
+        try { if ($fnt) { $fnt.Dispose() } } catch { }
+    }
+    try { if ($script:AppIcon) { $script:AppIcon.Dispose() } } catch { }
     Close-RunspacePool -Async:$wasRunning
 })
 
