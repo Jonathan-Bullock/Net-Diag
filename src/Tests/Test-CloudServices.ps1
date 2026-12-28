@@ -1,7 +1,10 @@
 # NetDiag v16.1 - Cloud Services Reachability Test (UI-free modular test)
 
 function Invoke-CloudServicesTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -48,7 +51,8 @@ function Invoke-CloudServicesTest {
     }
 
     $total       = $successCount + $failureCount
-    $failureRate = if ($total -gt 0) { [Math]::Round(($failureCount / $total) * 100, 2) } else { 100 }
+    $successRate = if ($total -gt 0) { [Math]::Round(($successCount / $total) * 100, 1) } else { 0 }
+    $failureRate = if ($total -gt 0) { [Math]::Round(($failureCount / $total) * 100, 1) } else { 100 }
     $tableOutput = ($rows | Format-Table ServerName, Status, Address, "Time (ms)" -AutoSize | Out-String -Width 120).Trim()
 
     $sw.Stop()
@@ -57,26 +61,30 @@ function Invoke-CloudServicesTest {
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add(@{ Text = "Cloud Services Test (${elapsedSec}s):`r`n$tableOutput"; Color = "Black" })
 
-    if ($failureRate -gt 50) {
-        [void]$lines.Add(@{ Text = "High Failure Rate: $failureCount of $total failed"; Color = "Red" })
-        $passed = $false
-    } elseif ($failureRate -gt 2) {
-        [void]$lines.Add(@{ Text = "Moderate Failure Rate: $failureCount of $total failed"; Color = "DarkOrange" })
+    $hasWarning = $false
+    if ($successRate -gt 90) {
+        [void]$lines.Add(@{ Text = "Great Success Rate: $successCount of $total reachable ($successRate%)"; Color = "Green" })
         $passed = $true
+    } elseif ($successRate -ge 75) {
+        [void]$lines.Add(@{ Text = "Acceptable Success Rate: $successCount of $total reachable ($successRate%)"; Color = "DarkOrange" })
+        $passed     = $true
+        $hasWarning = $true
     } else {
-        [void]$lines.Add(@{ Text = "Normal Failure Rate ($failureCount of $total failed)"; Color = "Green" })
-        $passed = $true
+        [void]$lines.Add(@{ Text = "Low Success Rate (Concern): $successCount of $total reachable ($successRate%)"; Color = "Red" })
+        $passed = $false
     }
 
     return [PSCustomObject]@{
         Name       = "Cloud Services"
         Group      = "External"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = [PSCustomObject]@{
             SuccessCount = $successCount
             FailureCount = $failureCount
+            SuccessRate  = $successRate
             FailureRate  = $failureRate
             Endpoints    = $rows.ToArray()
         }

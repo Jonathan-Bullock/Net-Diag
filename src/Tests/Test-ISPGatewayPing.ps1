@@ -1,12 +1,16 @@
 # NetDiag v16.1 - ISP Gateway Ping Test (UI-free modular test)
 
 function Invoke-ISPGatewayPingTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
-    $sw     = [System.Diagnostics.Stopwatch]::StartNew()
-    $lines  = New-Object System.Collections.ArrayList
-    $passed = $false
-    $data   = [PSCustomObject]@{
+    $sw         = [System.Diagnostics.Stopwatch]::StartNew()
+    $lines      = New-Object System.Collections.ArrayList
+    $passed     = $false
+    $hasWarning = $false
+    $data       = [PSCustomObject]@{
         WanIP         = $null
         ISP           = $null
         PingSuccess   = $false
@@ -19,9 +23,17 @@ function Invoke-ISPGatewayPingTest {
             [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
         } catch { }
 
-        $response = Invoke-WebRequest -Uri "https://ipinfo.io/json" -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop | ConvertFrom-Json
+        $response = if ($Context -and $Context.ContainsKey("WanInfo") -and $Context.WanInfo) {
+            $Context.WanInfo
+        } else {
+            Invoke-WebRequest -Uri "https://ipinfo.io/json" -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop | ConvertFrom-Json
+        }
         $wanIP = $response.ip
         $isp   = $response.org
+
+        if ($Context) {
+            $Context["WanInfo"] = [PSCustomObject]@{ ip = $wanIP; org = $isp }
+        }
 
         $data.WanIP = $wanIP
         $data.ISP   = $isp
@@ -40,6 +52,7 @@ function Invoke-ISPGatewayPingTest {
             [void]$lines.Add(@{ Text = " - WAN IP Ping (${wanIP}): PASSED ($($pr.RoundtripTime) ms)"; Color = "Green" })
             $passed = $true
         } else {
+            $hasWarning = $true
             [void]$lines.Add(@{
                 Text  = " - WAN IP Ping (${wanIP}): FAILED`r`nNote: Failed Ping is expected for many business/Enterprise networks since they block this traffic"
                 Color = "DarkOrange"
@@ -59,6 +72,7 @@ function Invoke-ISPGatewayPingTest {
         Name       = "ISP Gateway Ping"
         Group      = "GateWay"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = $data

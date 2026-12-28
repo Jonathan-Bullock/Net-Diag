@@ -1,10 +1,10 @@
-# NetDiag v16.1 - PowerShell Module Entrypoint
-# Allows external scripts, RMM tools, and CLI sessions to import and run NetDiag tests headlessly.
+# NetDiag v17.0 - PowerShell Module Entrypoint
+# Allows CLI sessions and external scripts to run NetDiag tests with phased shared-context execution.
 
 $coreDir  = Join-Path $PSScriptRoot "Core"
 $testsDir = Join-Path $PSScriptRoot "Tests"
 
-foreach ($file in @("ParallelHelpers.ps1", "TestRegistry.ps1", "Installer.ps1")) {
+foreach ($file in @("ParallelHelpers.ps1", "SharedContext.ps1", "TestRegistry.ps1", "Installer.ps1", "SiteConfig.ps1", "NetworkTools.ps1")) {
     $fullPath = Join-Path $coreDir $file
     if (Test-Path -Path $fullPath) {
         . $fullPath
@@ -21,15 +21,18 @@ foreach ($entry in (Get-NetDiagTestRegistry)) {
 function Invoke-NetDiagSuite {
     <#
     .SYNOPSIS
-        Runs NetDiag diagnostic tests in parallel from the CLI / RMM / automation without launching the GUI.
+        Runs NetDiag diagnostic tests in parallel using the 3-phase shared-context pipeline.
+    .PARAMETER IncludeAdvanced
+        Include Advanced tier tests (VoIP/STUN/SIP ALG, CGNAT, DNS Hijacking, Path MTU, DHCP Server Tracker).
     .PARAMETER TestId
-        Optional list of specific test IDs (from Get-NetDiagTestRegistry) to run. Omit to run all standard tests.
+        Optional list of specific test IDs (from Get-NetDiagTestRegistry) to run.
     .PARAMETER MaxThreads
-        Maximum concurrent worker runspaces. Defaults to an automatic CPU-based thread count (8..16).
+        Maximum concurrent worker runspaces. Defaults to 8..16 based on CPU count.
     .PARAMETER AsJson
-        Output the structured results as JSON for easy ingestion into external monitoring systems.
+        Output the structured results as JSON.
     #>
     param(
+        [switch]$IncludeAdvanced,
         [string[]]$TestId = @(),
         [int]$MaxThreads = 0,
         [switch]$AsJson
@@ -42,6 +45,8 @@ function Invoke-NetDiagSuite {
     $registry = Get-NetDiagTestRegistry
     $selected = if ($TestId -and $TestId.Count -gt 0) {
         @($registry | Where-Object { $TestId -contains $_.Id -or $TestId -contains $_.Name })
+    } elseif ($IncludeAdvanced) {
+        @($registry | Where-Object { $_.IncludeInAdvancedSuite })
     } else {
         @($registry | Where-Object { $_.IncludeInRunAll })
     }
@@ -50,15 +55,22 @@ function Invoke-NetDiagSuite {
         throw "No matching NetDiag tests found."
     }
 
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $sw      = [System.Diagnostics.Stopwatch]::StartNew()
     $results = New-Object System.Collections.ArrayList
+    $context = New-NetDiagSharedContext
 
-    # Build isolated RunspacePool with all helpers and test functions loaded
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
     $fnNames = @(
         "Invoke-ParallelPing",
         "Invoke-ParallelDnsResolve",
-        "Invoke-ParallelTcpConnect"
+        "Invoke-ParallelTcpConnect",
+        "New-NetDiagSharedContext",
+        "Get-NetDiagDataDirectory",
+        "Get-NetDiagSiteConfigPath",
+        "Get-NetDiagDefaultSiteConfig",
+        "Get-NetDiagSiteConfig",
+        "Get-StaticNetworkAdapters",
+        "Invoke-DHCPRenewConsistencyTest"
     ) + @($registry | ForEach-Object { $_.Command })
 
     foreach ($fnName in ($fnNames | Select-Object -Unique)) {
@@ -74,37 +86,29 @@ function Invoke-NetDiagSuite {
     $pool.Open()
 
     try {
-        # Run PhysicalLink first if included so LocalGatewayPing can reuse its result without querying twice
-        $physEntry = $selected | Where-Object { $_.Id -eq "PhysicalLink" } | Select-Object -First 1
-        $physConnected = $null
-        if ($physEntry) {
-            $physResult = Invoke-PhysicalLinkTest
-            [void]$results.Add($physResult)
-            $physConnected = [bool]$physResult.Passed
-        }
+        foreach ($phaseNum in @(1, 2, 3)) {
+            $phaseItems = @($selected | Where-Object { $_.Phase -eq $phaseNum })
+            if ($phaseItems.Count -eq 0) { continue }
 
-        $remaining = @($selected | Where-Object { $_.Id -ne "PhysicalLink" })
-        $jobs = New-Object System.Collections.ArrayList
-
-        foreach ($entry in $remaining) {
-            $ps = [powershell]::Create()
-            $ps.RunspacePool = $pool
-            [void]$ps.AddCommand($entry.Command)
-            if ($entry.Id -eq "LocalGatewayPing" -and $null -ne $physConnected) {
-                [void]$ps.AddParameter("PhysicalConnected", $physConnected)
+            $jobs = New-Object System.Collections.ArrayList
+            foreach ($entry in $phaseItems) {
+                $ps = [powershell]::Create()
+                $ps.RunspacePool = $pool
+                [void]$ps.AddCommand($entry.Command)
+                [void]$ps.AddParameter("Context", $context)
+                $handle = $ps.BeginInvoke()
+                [void]$jobs.Add([PSCustomObject]@{ Entry = $entry; PowerShell = $ps; Handle = $handle })
             }
-            $handle = $ps.BeginInvoke()
-            [void]$jobs.Add([PSCustomObject]@{ Entry = $entry; PowerShell = $ps; Handle = $handle })
-        }
 
-        foreach ($job in $jobs) {
-            try {
-                $out = $job.PowerShell.EndInvoke($job.Handle)
-                if ($out -and $out.Count -gt 0) {
-                    [void]$results.Add($out[-1])
+            foreach ($job in $jobs) {
+                try {
+                    $out = $job.PowerShell.EndInvoke($job.Handle)
+                    if ($out -and $out.Count -gt 0) {
+                        [void]$results.Add($out[-1])
+                    }
+                } finally {
+                    try { $job.PowerShell.Dispose() } catch { }
                 }
-            } finally {
-                try { $job.PowerShell.Dispose() } catch { }
             }
         }
     } finally {
@@ -119,6 +123,7 @@ function Invoke-NetDiagSuite {
         Timestamp  = (Get-Date).ToString("o")
         DurationMs = [int]$sw.ElapsedMilliseconds
         AllPassed  = (@($results | Where-Object { -not $_.Skipped -and -not $_.Passed }).Count -eq 0)
+        HasWarning = (@($results | Where-Object { $_.HasWarning }).Count -gt 0)
         Results    = $results.ToArray()
     }
 
@@ -130,26 +135,41 @@ function Invoke-NetDiagSuite {
 
 Export-ModuleMember -Function @(
     "Get-NetDiagTestRegistry",
+    "New-NetDiagSharedContext",
     "Get-NetDiagInstallConfig",
     "Test-NetDiagInstalled",
     "Invoke-NetDiagInstall",
+    "Get-NetDiagDataDirectory",
+    "Get-NetDiagSiteConfigPath",
+    "Get-NetDiagDefaultSiteConfig",
+    "Get-NetDiagSiteConfig",
+    "Initialize-NetDiagSiteConfigFile",
+    "Get-StaticNetworkAdapters",
+    "Invoke-SwitchStaticToDHCP",
+    "Invoke-DHCPRenewConsistencyTest",
     "Invoke-NetDiagSuite",
     "Invoke-ParallelPing",
     "Invoke-ParallelDnsResolve",
     "Invoke-ParallelTcpConnect",
     "Invoke-PhysicalLinkTest",
     "Invoke-DHCPAndIPHealthTest",
+    "Invoke-DHCPServerTrackerTest",
     "Invoke-LocalGatewayPingTest",
     "Invoke-ISPGatewayPingTest",
     "Invoke-LatencyJitterTest",
     "Invoke-TraceRouteTest",
+    "Invoke-SiteTargetsTest",
     "Invoke-DNSServersPerInterfaceTest",
     "Invoke-LocalDNSTest",
     "Invoke-PublicDNSTest",
+    "Invoke-DNSHijackingTest",
     "Invoke-ExternalPingTest",
     "Invoke-PortConnectivityTest",
     "Invoke-HTTPAndCaptivePortalTest",
     "Invoke-PathMTUTest",
     "Invoke-CloudServicesTest",
+    "Invoke-VoIPTest",
+    "Invoke-CGNATTest",
+    "Invoke-ExternalPortScanTest",
     "Invoke-IPConfigTask"
 )

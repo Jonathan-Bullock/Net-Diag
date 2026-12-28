@@ -4,6 +4,7 @@
 function Invoke-HTTPAndCaptivePortalTest {
     param(
         [int]$TimeoutMs = 5000,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
@@ -34,7 +35,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/16.2"
+            $req.UserAgent = "NetDiag/17.0"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -151,14 +152,17 @@ function Invoke-HTTPAndCaptivePortalTest {
         $text += " - Proxy Settings: Direct (No system proxy enabled)`r`n"
     }
 
-    # Detect active VPN adapters
+    # Detect active VPN adapters (reuse Context.UpAdapters if available)
     $vpnAdapters = @()
     try {
-        $vpnAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
-            $_.Status -eq "Up" -and (
-                $_.InterfaceDescription -match "VPN|TAP|TUN|WireGuard|ZeroTier|OpenVPN|Cisco AnyConnect|Fortinet|GlobalProtect|SonicWall|Pulse|PANGP|Tailscale|Wintun" -or
-                $_.Name -match "VPN|WireGuard|Tailscale|ZeroTier"
-            )
+        $upNics = if ($Context -and $Context.ContainsKey("UpAdapters")) {
+            @($Context.UpAdapters)
+        } else {
+            @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq "Up" })
+        }
+        $vpnAdapters = @($upNics | Where-Object {
+            $_.InterfaceDescription -match "VPN|TAP|TUN|WireGuard|ZeroTier|OpenVPN|Cisco AnyConnect|Fortinet|GlobalProtect|SonicWall|Pulse|PANGP|Tailscale|Wintun" -or
+            $_.Name -match "VPN|WireGuard|Tailscale|ZeroTier"
         } | ForEach-Object { "$($_.Name) ($($_.InterfaceDescription))" })
     } catch { }
 
@@ -179,6 +183,7 @@ function Invoke-HTTPAndCaptivePortalTest {
         Name       = "HTTP & Captive Portal"
         Group      = "External"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = [PSCustomObject]@{

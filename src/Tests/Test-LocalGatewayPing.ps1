@@ -3,12 +3,17 @@
 function Invoke-LocalGatewayPingTest {
     param(
         [object]$PhysicalConnected = $null,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # If invoked standalone / individually without a Phase 1 result, verify physical link directly
+    if ($null -eq $PhysicalConnected -and $Context -and $Context.ContainsKey("PhysicalConnected")) {
+        $PhysicalConnected = [bool]$Context.PhysicalConnected
+    }
+
+    # If invoked standalone without a Phase 1 result, verify physical link directly
     if ($null -eq $PhysicalConnected) {
         try {
             $upAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq "Up" })
@@ -24,6 +29,7 @@ function Invoke-LocalGatewayPingTest {
             Name       = "Local Gateway Ping"
             Group      = "GateWay"
             Passed     = $false
+            HasWarning = $false
             Skipped    = $true
             DurationMs = [int]$sw.ElapsedMilliseconds
             Data       = @()
@@ -37,11 +43,15 @@ function Invoke-LocalGatewayPingTest {
     $dataList = New-Object System.Collections.ArrayList
 
     try {
-        $gateways = @(
-            (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
-                Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-                Select-Object -Unique
-        )
+        $gateways = if ($Context -and $Context.ContainsKey("DefaultGateways")) {
+            @($Context.DefaultGateways)
+        } else {
+            @(
+                (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                    Select-Object -Unique
+            )
+        }
 
         if ($gateways.Count -eq 0) {
             $text += " - No default gateway configured.`r`n"

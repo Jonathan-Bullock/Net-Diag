@@ -1,17 +1,20 @@
 # NetDiag v16.1 - Local DNS & Active Directory Test (UI-free modular test)
 
 function Invoke-LocalDNSTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw      = [System.Diagnostics.Stopwatch]::StartNew()
     $success = $false
     $color   = "Red"
     $text    = "Local DNS Resolution Test:`r`n"
     $data    = [PSCustomObject]@{
-        LocalhostPassed = $false
-        InterfaceDns    = @()
-        Domain          = $null
-        DomainJoined    = $false
+        LocalhostPassed   = $false
+        InterfaceDns      = @()
+        Domain            = $null
+        DomainJoined      = $false
         DomainControllers = @()
     }
 
@@ -32,14 +35,21 @@ function Invoke-LocalDNSTest {
 
     # 2. Test local NIC DNS servers in parallel
     try {
-        $interfaces = @(Get-NetIPConfiguration -ErrorAction Stop)
+        $interfaces = if ($Context -and $Context.ContainsKey("IPConfigurations")) {
+            @($Context.IPConfigurations)
+        } else {
+            @(Get-NetIPConfiguration -ErrorAction Stop | ForEach-Object {
+                $addrs = if ($_.DNSServer -and $_.DNSServer.ServerAddresses) { @($_.DNSServer.ServerAddresses) } else { @() }
+                [PSCustomObject]@{ InterfaceAlias = $_.InterfaceAlias; DnsServers = $addrs }
+            })
+        }
         $dnsQueries = New-Object System.Collections.ArrayList
         $ifaceOrder = New-Object System.Collections.ArrayList
 
         foreach ($interface in $interfaces) {
             $dnsServers = @()
-            if ($interface.DNSServer -and $interface.DNSServer.ServerAddresses) {
-                $dnsServers = @($interface.DNSServer.ServerAddresses | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($interface.DnsServers) {
+                $dnsServers = @($interface.DnsServers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             }
             if ($dnsServers.Count -gt 0) {
                 [void]$ifaceOrder.Add([PSCustomObject]@{
@@ -47,6 +57,7 @@ function Invoke-LocalDNSTest {
                     Servers = $dnsServers
                 })
                 foreach ($dns in $dnsServers) {
+                    if ($dns -match '^fec0:0:0:ffff::[123]$') { continue }
                     $label = "$($interface.InterfaceAlias)|$dns"
                     [void]$dnsQueries.Add([PSCustomObject]@{
                         Label        = $label
@@ -73,16 +84,30 @@ function Invoke-LocalDNSTest {
         foreach ($ifaceEntry in $ifaceOrder) {
             $text += " - Interface $($ifaceEntry.Alias) DNS:`r`n"
             foreach ($dns in $ifaceEntry.Servers) {
+                if ($dns -match '^fec0:0:0:ffff::[123]$') {
+                    [void]$ifaceData.Add([PSCustomObject]@{
+                        Interface     = $ifaceEntry.Alias
+                        Server        = $dns
+                        IsLoopback    = $false
+                        IsPlaceholder = $true
+                        Success       = $false
+                        Error         = $null
+                    })
+                    $text += "   - DNS Server ${dns}: SKIPPED (Windows default IPv6 placeholder)`r`n"
+                    continue
+                }
+
                 $label = "$($ifaceEntry.Alias)|$dns"
                 $dr = $queryLookup[$label]
                 $ok = ($null -ne $dr -and $dr.Success)
                 $isLoopback = ($dns -eq "::1" -or $dns -like "127.*")
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface  = $ifaceEntry.Alias
-                    Server     = $dns
-                    IsLoopback = $isLoopback
-                    Success    = $ok
-                    Error      = if ($dr) { $dr.ErrorMessage } else { $null }
+                    Interface     = $ifaceEntry.Alias
+                    Server        = $dns
+                    IsLoopback    = $isLoopback
+                    IsPlaceholder = $false
+                    Success       = $ok
+                    Error         = if ($dr) { $dr.ErrorMessage } else { $null }
                 })
                 if ($isLoopback) {
                     $hasLoopbackWarning = $true
@@ -126,13 +151,13 @@ function Invoke-LocalDNSTest {
 
     # 4. Test Active Directory domain if joined (with parallel DC pings)
     try {
-        $cs = $null
-        try {
-            $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
-        } catch {
-            $cs = Get-WmiObject -Class Win32_ComputerSystem -ErrorAction Stop
+        $domain = if ($Context -and $Context.ContainsKey("Domain")) {
+            $Context.Domain
+        } else {
+            $cs = $null
+            try { $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop } catch { $cs = Get-WmiObject -Class Win32_ComputerSystem -ErrorAction Stop }
+            if ($cs) { $cs.Domain } else { $null }
         }
-        $domain = if ($cs) { $cs.Domain } else { $null }
         $data.Domain = $domain
 
         if ($domain -and $domain -ne "WORKGROUP") {
@@ -173,6 +198,7 @@ function Invoke-LocalDNSTest {
         Name       = "Local DNS"
         Group      = "DNS"
         Passed     = $success
+        HasWarning = ($color -eq "DarkOrange")
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = $data
