@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.11"
+$script:NetDiagVersion = "17.12"
 
 function Get-NetDiagTestRegistry {
     return @(
