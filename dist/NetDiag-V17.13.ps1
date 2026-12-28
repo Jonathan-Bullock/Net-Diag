@@ -1,4 +1,4 @@
-﻿# NetDiag v17.12 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.13 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -476,7 +476,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.12"
+$script:NetDiagVersion = "17.13"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -818,7 +818,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.12")
+    param([string]$Version = "17.13")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -837,7 +837,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.12")
+    param([string]$Version = "17.13")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -914,7 +914,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.12",
+        [string]$Version = "17.13",
         [string]$ScriptRoot = $null
     )
 
@@ -955,7 +955,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.12",
+        [string]$Version = "17.13",
         [string]$SourceExePath = $null
     )
 
@@ -3167,7 +3167,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.12"
+            $req.UserAgent = "NetDiag/17.13"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3661,7 +3661,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.12`r`n" +
+                "User-Agent: NetDiag/17.13`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -6119,7 +6119,7 @@ $diagramPanel.Add_MouseMove({
             }
         } else {
             $sender.Cursor = [System.Windows.Forms.Cursors]::Default
-            $toolTip.SetToolTip($sender, "Live network path status — click any device icon to re-test that section")
+            $toolTip.SetToolTip($sender, "Live network path status - click any device icon to re-test that section")
         }
         $sender.Invalidate()
     }
@@ -6313,7 +6313,7 @@ $toolTip.InitialDelay = 500
 $toolTip.ReshowDelay  = 500
 $toolTip.ShowAlways   = $true
 $toolTip.SetToolTip($creditLink, "Visit https://jo-labs.net")
-$toolTip.SetToolTip($diagramPanel, "Live network path status — click any device icon to re-test that section")
+$toolTip.SetToolTip($diagramPanel, "Live network path status - click any device icon to re-test that section")
 
 <#-----------------------------------------Unified Right-Side Live Status & Quick-Run Drawer----------------------------------------#>
 # Single unified view (no separate Individual Tests tab): every test label is a clickable button
@@ -9226,10 +9226,17 @@ $donationsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $donationsMenu.Text = "&Donations"
 $donationsMenu.Add_Click({ Show-DonationsDialog })
 
+# 5. Help Menu (opens GitHub Issues page)
+$helpMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$helpMenu.Text        = "&Help"
+$helpMenu.ToolTipText = "Report an issue, request a feature, or get help on GitHub Issues (https://github.com/Jonathan-Bullock/Net-Diag/issues)."
+$helpMenu.Add_Click({ Open-NetDiagUrl -Url "https://github.com/Jonathan-Bullock/Net-Diag/issues" })
+
 $menuStrip.Items.Add($advancedMenu)  | Out-Null
 $menuStrip.Items.Add($viewMenu)      | Out-Null
 $menuStrip.Items.Add($creditsMenu)   | Out-Null
 $menuStrip.Items.Add($donationsMenu) | Out-Null
+$menuStrip.Items.Add($helpMenu)      | Out-Null
 $form.MainMenuStrip = $menuStrip
 
 # Dock order matters in WinForms: Fill first, then Right drawer, then Top menu strip
