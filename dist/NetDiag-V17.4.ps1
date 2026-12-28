@@ -1,4 +1,4 @@
-﻿# NetDiag v17.3 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.4 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -374,6 +374,7 @@ function New-NetDiagSharedContext {
                 LinkSpeed            = $ad.LinkSpeed
                 ifIndex              = [int]$ad.ifIndex
                 InterfaceDescription = $ad.InterfaceDescription
+                Virtual              = [bool]$ad.Virtual
                 MediaConnectionState = if ($ad.MediaConnectionState) { $ad.MediaConnectionState.ToString() } else { "" }
                 SystemName           = $ad.SystemName
             }
@@ -441,7 +442,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.3"
+$script:NetDiagVersion = "17.4"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -753,7 +754,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.3")
+    param([string]$Version = "17.4")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -772,7 +773,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.3")
+    param([string]$Version = "17.4")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -849,7 +850,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.3",
+        [string]$Version = "17.4",
         [string]$ScriptRoot = $null
     )
 
@@ -890,7 +891,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.3",
+        [string]$Version = "17.4",
         [string]$SourceExePath = $null
     )
 
@@ -1383,6 +1384,11 @@ function Get-StaticNetworkAdapters {
     try {
         $adapters = @(Get-NetAdapter -ErrorAction Stop)
         foreach ($ad in $adapters) {
+            # Skip host-side virtual switches (Hyper-V vEthernet, WSL, Docker, VMnet, VirtualBox Host-Only)
+            # so Switch-to-DHCP never clears expected Hyper-V/WSL NAT switch IPs.
+            if ($ad.Name -match '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') { continue }
+            if ($ad.InterfaceDescription -match 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback|Windows Sandbox') { continue }
+
             $manualIps = @(Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
                 Where-Object { $_.PrefixOrigin -eq "Manual" -or $_.SuffixOrigin -eq "Manual" })
             $ipIface = Get-NetIPInterface -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
@@ -1694,9 +1700,11 @@ function Invoke-PhysicalLinkTest {
 }
 
 # --- Source: src/Tests/Test-DHCPAndIPHealth.ps1 ---
-# NetDiag v17.1 - DHCP & Local IP Health Test (UI-free modular test)
+# NetDiag v17.4 - DHCP & Local IP Health Test (UI-free modular test)
 # Uses separate per-interface color coding so healthy interfaces (Green) are never confused
 # with warning (DarkOrange) or failed (Red) interfaces.
+# Recognizes host-side Hyper-V / WSL / Docker / VMware / VirtualBox virtual switches as
+# informational so their expected static NAT IPs do not trigger false warnings.
 
 function Invoke-DHCPAndIPHealthTest {
     param(
@@ -1729,6 +1737,17 @@ function Invoke-DHCPAndIPHealthTest {
         return "Public"
     }
 
+    function Test-IsVirtualSwitchAdapter {
+        param($Adapter)
+        $name = if ($Adapter.Name) { "$($Adapter.Name)" } else { "" }
+        $desc = if ($Adapter.InterfaceDescription) { "$($Adapter.InterfaceDescription)" } else { "" }
+        # Matches host-side virtual switches/NAT adapters (Hyper-V vEthernet, WSL, Docker, VMnet, VirtualBox Host-Only)
+        # while intentionally NOT matching guest VM primary NICs (e.g. "Microsoft Hyper-V Network Adapter").
+        if ($name -match '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') { return $true }
+        if ($desc -match 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback|Windows Sandbox') { return $true }
+        return $false
+    }
+
     try {
         $upAdapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
             @($Context.UpAdapters)
@@ -1754,18 +1773,24 @@ function Invoke-DHCPAndIPHealthTest {
             } catch { }
 
             foreach ($adapter in $upAdapters) {
-                $ipv4Addrs = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-                $ipIface   = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-                $dhcpState = if ($ipIface) { $ipIface.Dhcp.ToString() } else { "Unknown" }
+                $ipv4Addrs       = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+                $ipIface         = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+                $dhcpState       = if ($ipIface) { $ipIface.Dhcp.ToString() } else { "Unknown" }
+                $isVirtualSwitch = Test-IsVirtualSwitchAdapter -Adapter $adapter
 
                 $ifaceErr  = $false
                 $ifaceWarn = $false
-                $ifaceText = " - Interface: $($adapter.Name) (DHCP: $dhcpState)`r`n"
+                $virtTag   = if ($isVirtualSwitch) { " [Virtual Switch - Informational]" } else { "" }
+                $ifaceText = " - Interface: $($adapter.Name)${virtTag} (DHCP: $dhcpState)`r`n"
 
                 if ($ipv4Addrs.Count -eq 0) {
-                    $ifaceText += "   - IPv4 Address: NONE ASSIGNED (FAILED)`r`n"
-                    $ifaceErr   = $true
-                    $hasError   = $true
+                    if ($isVirtualSwitch) {
+                        $ifaceText += "   - IPv4 Address: None (Normal for virtual switch)`r`n"
+                    } else {
+                        $ifaceText += "   - IPv4 Address: NONE ASSIGNED (FAILED)`r`n"
+                        $ifaceErr   = $true
+                        $hasError   = $true
+                    }
                 }
 
                 $addrEntries = New-Object System.Collections.ArrayList
@@ -1776,30 +1801,42 @@ function Invoke-DHCPAndIPHealthTest {
                     $originLabel = if ($isStatic) { "Static/Manual" } else { "$($addr.PrefixOrigin)" }
 
                     $flag = "OK"
-                    if ($class -eq "APIPA") {
-                        $flag     = "FAILED - APIPA (No DHCP Server response)"
-                        $ifaceErr = $true
-                        $hasError = $true
-                    } elseif ($class -eq "Loopback") {
-                        $flag     = "FAILED - Loopback IP on active adapter"
-                        $ifaceErr = $true
-                        $hasError = $true
-                    } elseif ($class -eq "Public") {
-                        $flag       = "WARNING - Public (non-private) IP assigned to local interface!"
-                        $ifaceWarn  = $true
-                        $hasWarning = $true
-                        $hasValidIP = $true
-                    } elseif ($class -eq "CGNAT") {
-                        $flag       = "WARNING - CGNAT (100.64.0.0/10) IP assigned locally"
-                        $ifaceWarn  = $true
-                        $hasWarning = $true
-                        $hasValidIP = $true
-                    } else {
-                        $hasValidIP = $true
-                        if ($isStatic) {
-                            $flag       = "WARNING - Static IP configured"
+                    if ($isVirtualSwitch) {
+                        if ($class -eq "Public") {
+                            $flag       = "WARNING - Public IP assigned to virtual switch"
                             $ifaceWarn  = $true
                             $hasWarning = $true
+                        } elseif ($isStatic) {
+                            $flag = "OK (Expected static NAT/host IP for Virtual Switch)"
+                        } else {
+                            $flag = "OK (Virtual Switch)"
+                        }
+                    } else {
+                        if ($class -eq "APIPA") {
+                            $flag     = "FAILED - APIPA (No DHCP Server response)"
+                            $ifaceErr = $true
+                            $hasError = $true
+                        } elseif ($class -eq "Loopback") {
+                            $flag     = "FAILED - Loopback IP on active adapter"
+                            $ifaceErr = $true
+                            $hasError = $true
+                        } elseif ($class -eq "Public") {
+                            $flag       = "WARNING - Public (non-private) IP assigned to local interface!"
+                            $ifaceWarn  = $true
+                            $hasWarning = $true
+                            $hasValidIP = $true
+                        } elseif ($class -eq "CGNAT") {
+                            $flag       = "WARNING - CGNAT (100.64.0.0/10) IP assigned locally"
+                            $ifaceWarn  = $true
+                            $hasWarning = $true
+                            $hasValidIP = $true
+                        } else {
+                            $hasValidIP = $true
+                            if ($isStatic) {
+                                $flag       = "WARNING - Static IP configured"
+                                $ifaceWarn  = $true
+                                $hasWarning = $true
+                            }
                         }
                     }
 
@@ -1815,24 +1852,28 @@ function Invoke-DHCPAndIPHealthTest {
                 }
 
                 $ifaceStaticDns = @($staticDns | Where-Object { $_.Interface -eq $adapter.Name })
-                if ($ifaceStaticDns.Count -gt 0) {
+                if ($ifaceStaticDns.Count -gt 0 -and -not $isVirtualSwitch) {
                     $ifaceWarn  = $true
                     $hasWarning = $true
                     $srvList    = ($ifaceStaticDns | ForEach-Object { $_.Server }) -join ", "
                     $ifaceText += "   - DNS Mode: WARNING - Static DNS override detected ($srvList)`r`n"
+                } elseif ($ifaceStaticDns.Count -gt 0 -and $isVirtualSwitch) {
+                    $srvList    = ($ifaceStaticDns | ForEach-Object { $_.Server }) -join ", "
+                    $ifaceText += "   - DNS Mode: Static ($srvList - Virtual Switch)`r`n"
                 } else {
                     $ifaceText += "   - DNS Mode: DHCP / Automatic`r`n"
                 }
 
-                $ifaceColor = if ($ifaceErr) { "Red" } elseif ($ifaceWarn) { "DarkOrange" } else { "Green" }
+                $ifaceColor = if ($ifaceErr) { "Red" } elseif ($ifaceWarn) { "DarkOrange" } elseif ($isVirtualSwitch) { "DimGray" } else { "Green" }
                 [void]$bodyLines.Add(@{ Text = $ifaceText.TrimEnd(); Color = $ifaceColor })
 
                 [void]$ifaceData.Add([PSCustomObject]@{
-                    Interface = $adapter.Name
-                    Dhcp      = $dhcpState
-                    Status    = if ($ifaceErr) { "FAILED" } elseif ($ifaceWarn) { "WARN" } else { "OK" }
-                    Addresses = $addrEntries.ToArray()
-                    StaticDns = $ifaceStaticDns
+                    Interface       = $adapter.Name
+                    IsVirtualSwitch = $isVirtualSwitch
+                    Dhcp            = $dhcpState
+                    Status          = if ($ifaceErr) { "FAILED" } elseif ($ifaceWarn) { "WARN" } elseif ($isVirtualSwitch) { "INFO" } else { "OK" }
+                    Addresses       = $addrEntries.ToArray()
+                    StaticDns       = $ifaceStaticDns
                 })
             }
         }
@@ -3010,7 +3051,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.3"
+            $req.UserAgent = "NetDiag/17.4"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3503,7 +3544,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.3`r`n" +
+                "User-Agent: NetDiag/17.4`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
