@@ -1,208 +1,309 @@
-# NetDiag v16.4 - Central Test Registry
-# Single source of truth for test metadata, groupings, standalone build dependencies,
-# the live status drawer, and the GUI's Advanced -> Individual Tests dropdown menu.
+# NetDiag v17.0 - Central Test Registry
+# Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
+# the Live Status & Individual Tests drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "16.4"
+$script:NetDiagVersion = "17.0"
 
 function Get-NetDiagTestRegistry {
     return @(
+        # ---------------- Standard Tier (Run All Tests - fast, 100% portable, zero disk writes) ----------------
         [PSCustomObject]@{
-            Id                  = "PhysicalLink"
-            Name                = "Physical Link"
-            Group               = "Physical Link"
-            Command             = "Invoke-PhysicalLinkTest"
-            File                = "Test-PhysicalLink.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
+            Id                     = "PhysicalLink"
+            Name                   = "Physical Link"
+            Group                  = "Physical Link"
+            Tier                   = "Standard"
+            Phase                  = 1
+            Command                = "Invoke-PhysicalLinkTest"
+            File                   = "Test-PhysicalLink.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
         },
         [PSCustomObject]@{
-            Id                  = "DHCPAndIPHealth"
-            Name                = "DHCP & IP Health"
-            Group               = "Physical Link"
-            Command             = "Invoke-DHCPAndIPHealthTest"
-            File                = "Test-DHCPAndIPHealth.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
+            Id                     = "DHCPAndIPHealth"
+            Name                   = "DHCP & IP Health"
+            Group                  = "Physical Link"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-DHCPAndIPHealthTest"
+            File                   = "Test-DHCPAndIPHealth.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Checks valid DHCP assignment (no APIPA/loopback), detects public IP on local interface, static overrides, and DHCP event log errors."
         },
         [PSCustomObject]@{
-            Id                  = "DHCPServerTracker"
-            Name                = "DHCP Server Tracker"
-            Group               = "Physical Link"
-            Command             = "Invoke-DHCPServerTrackerTest"
-            File                = "Test-DHCPServerTracker.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Logs DHCP server IP/MAC to a persistent baseline file and alerts if the DHCP server MAC address changes."
+            Id                     = "LocalGatewayPing"
+            Name                   = "Local Gateway Ping"
+            Group                  = "GateWay"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-LocalGatewayPingTest"
+            File                   = "Test-LocalGatewayPing.ps1"
+            Helpers                = @("Invoke-ParallelPing")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Pings all configured default gateways in parallel."
         },
         [PSCustomObject]@{
-            Id                  = "LocalGatewayPing"
-            Name                = "Local Gateway Ping"
-            Group               = "GateWay"
-            Command             = "Invoke-LocalGatewayPingTest"
-            File                = "Test-LocalGatewayPing.ps1"
-            Helpers             = @("Invoke-ParallelPing")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Pings all configured default gateways in parallel."
+            Id                     = "ISPGatewayPing"
+            Name                   = "ISP Gateway Ping"
+            Group                  = "GateWay"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-ISPGatewayPingTest"
+            File                   = "Test-ISPGatewayPing.ps1"
+            Helpers                = @("Invoke-ParallelPing")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Looks up public WAN IP/ISP via ipinfo.io (shared across phases) and pings the WAN IP."
         },
         [PSCustomObject]@{
-            Id                  = "ISPGatewayPing"
-            Name                = "ISP Gateway Ping"
-            Group               = "GateWay"
-            Command             = "Invoke-ISPGatewayPingTest"
-            File                = "Test-ISPGatewayPing.ps1"
-            Helpers             = @("Invoke-ParallelPing")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Looks up public WAN IP/ISP via ipinfo.io and pings the WAN IP."
+            Id                     = "LatencyJitter"
+            Name                   = "Latency & Jitter"
+            Group                  = "GateWay"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-LatencyJitterTest"
+            File                   = "Test-LatencyJitter.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Sends a 10-packet burst simultaneously to Local Gateway and 1.1.1.1 to isolate LAN vs WAN loss and jitter."
         },
         [PSCustomObject]@{
-            Id                  = "LatencyJitter"
-            Name                = "Latency & Jitter"
-            Group               = "GateWay"
-            Command             = "Invoke-LatencyJitterTest"
-            File                = "Test-LatencyJitter.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Sends a 10-packet burst simultaneously to Local Gateway and 1.1.1.1 to isolate LAN vs WAN packet loss and jitter."
+            Id                     = "TraceRoute"
+            Name                   = "Traceroute / PathPing"
+            Group                  = "GateWay"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-TraceRouteTest"
+            File                   = "Test-TraceRoute.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Runs a 3-pass parallel PathPing/Traceroute (per-hop loss %, avg RTT, rDNS) and shares hops with CGNAT."
         },
         [PSCustomObject]@{
-            Id                  = "TraceRoute"
-            Name                = "Traceroute (1.1.1.1)"
-            Group               = "GateWay"
-            Command             = "Invoke-TraceRouteTest"
-            File                = "Test-TraceRoute.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Runs a fast parallel traceroute (TTL 1..20 simultaneously) with parallel reverse DNS."
+            Id                     = "DNSServersPerInterface"
+            Name                   = "DNS Servers per Interface"
+            Group                  = "DNS"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-DNSServersPerInterfaceTest"
+            File                   = "Test-DNSServersPerInterface.ps1"
+            Helpers                = @("Invoke-ParallelPing")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Pings all configured DNS servers across active interfaces in parallel (skips IPv6 placeholders, flags loopback)."
         },
         [PSCustomObject]@{
-            Id                  = "SiteTargets"
-            Name                = "Site Devices"
-            Group               = "GateWay"
-            Command             = "Invoke-SiteTargetsTest"
-            File                = "Test-SiteTargets.ps1"
-            Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Tests site-specific devices/ports configured in netdiag-site.json (skipped if none configured)."
+            Id                     = "LocalDNS"
+            Name                   = "Local DNS"
+            Group                  = "DNS"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-LocalDNSTest"
+            File                   = "Test-LocalDNS.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelDnsResolve")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Tests localhost, interface DNS servers (with loopback warning), hosts file overrides, and Active Directory DCs."
         },
         [PSCustomObject]@{
-            Id                  = "DNSServersPerInterface"
-            Name                = "DNS Servers per Interface"
-            Group               = "DNS"
-            Command             = "Invoke-DNSServersPerInterfaceTest"
-            File                = "Test-DNSServersPerInterface.ps1"
-            Helpers             = @("Invoke-ParallelPing")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Pings all configured DNS servers across active network interfaces in parallel and flags loopback DNS."
+            Id                     = "PublicDNS"
+            Name                   = "Public DNS"
+            Group                  = "DNS"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-PublicDNSTest"
+            File                   = "Test-PublicDNS.ps1"
+            Helpers                = @("Invoke-ParallelDnsResolve")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Fast parallel DNS resolution using System DNS, Google (8.8.8.8), and Cloudflare (1.1.1.1)."
         },
         [PSCustomObject]@{
-            Id                  = "LocalDNS"
-            Name                = "Local DNS"
-            Group               = "DNS"
-            Command             = "Invoke-LocalDNSTest"
-            File                = "Test-LocalDNS.ps1"
-            Helpers             = @("Invoke-ParallelPing", "Invoke-ParallelDnsResolve")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Tests localhost, interface DNS servers (with loopback warning), hosts file overrides, and Active Directory DCs."
+            Id                     = "ExternalPing"
+            Name                   = "External Ping"
+            Group                  = "External"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-ExternalPingTest"
+            File                   = "Test-ExternalPing.ps1"
+            Helpers                = @("Invoke-ParallelPing")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Pings Google (8.8.8.8) and Cloudflare (1.1.1.1) public DNS servers in parallel."
         },
         [PSCustomObject]@{
-            Id                  = "PublicDNS"
-            Name                = "Public DNS"
-            Group               = "DNS"
-            Command             = "Invoke-PublicDNSTest"
-            File                = "Test-PublicDNS.ps1"
-            Helpers             = @("Invoke-ParallelDnsResolve")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Tests system DNS, public DNS resolvers (8.8.8.8 / 1.1.1.1), and checks for DNS hijacking."
+            Id                     = "PortConnectivity"
+            Name                   = "Port Connectivity"
+            Group                  = "External"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-PortConnectivityTest"
+            File                   = "Test-PortConnectivity.ps1"
+            Helpers                = @("Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Tests outbound TCP connectivity on HTTP (80), HTTPS (443), DNS-TCP (53), and Microsoft 365 (443) in parallel."
         },
         [PSCustomObject]@{
-            Id                  = "ExternalPing"
-            Name                = "External Ping"
-            Group               = "External"
-            Command             = "Invoke-ExternalPingTest"
-            File                = "Test-ExternalPing.ps1"
-            Helpers             = @("Invoke-ParallelPing")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Pings Google (8.8.8.8) and Cloudflare (1.1.1.1) public DNS servers in parallel."
+            Id                     = "HTTPAndCaptivePortal"
+            Name                   = "HTTP & Captive Portal"
+            Group                  = "External"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-HTTPAndCaptivePortalTest"
+            File                   = "Test-HTTPAndCaptivePortal.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Runs real HTTP/HTTPS GET requests, checks for captive portals/block pages, proxy settings, and active VPNs."
         },
         [PSCustomObject]@{
-            Id                  = "PortConnectivity"
-            Name                = "Port Connectivity"
-            Group               = "External"
-            Command             = "Invoke-PortConnectivityTest"
-            File                = "Test-PortConnectivity.ps1"
-            Helpers             = @("Invoke-ParallelTcpConnect")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Tests outbound TCP connectivity on HTTP (80), HTTPS (443), DNS-TCP (53), and Microsoft 365 (443) in parallel."
+            Id                     = "CloudServices"
+            Name                   = "Cloud Services"
+            Group                  = "External"
+            Tier                   = "Standard"
+            Phase                  = 2
+            Command                = "Invoke-CloudServicesTest"
+            File                   = "Test-CloudServices.ps1"
+            Helpers                = @("Invoke-ParallelPing")
+            IncludeInRunAll        = $true
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Pings 15 major cloud endpoints concurrently (>90% Great, 75-90% Acceptable, <75% Concern)."
+        },
+
+        # ---------------- Advanced Tier (Run All + Advanced Tests or run individually) ----------------
+        [PSCustomObject]@{
+            Id                     = "VoIP"
+            Name                   = "VoIP (NAT & SIP ALG)"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-VoIPTest"
+            File                   = "Test-VoIP.ps1"
+            Helpers                = @("Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Tests Consistent vs. Symmetric NAT (STUN), SIP ALG / SIP Doctoring (UDP 5060), SIPS (TCP 5061), and VoIP MOS call quality."
         },
         [PSCustomObject]@{
-            Id                  = "HTTPAndCaptivePortal"
-            Name                = "HTTP & Captive Portal"
-            Group               = "External"
-            Command             = "Invoke-HTTPAndCaptivePortalTest"
-            File                = "Test-HTTPAndCaptivePortal.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Runs real HTTP/HTTPS GET requests to common websites, checks for captive portals/block pages, proxy settings, and active VPNs."
+            Id                     = "CGNAT"
+            Name                   = "CGNAT Detection"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-CGNATTest"
+            File                   = "Test-CGNAT.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Checks for ISP Carrier-Grade NAT (100.64.0.0/10) or Double-NAT (Warning only; notes potential SSL VPN impact)."
         },
         [PSCustomObject]@{
-            Id                  = "PathMTU"
-            Name                = "Path MTU"
-            Group               = "External"
-            Command             = "Invoke-PathMTUTest"
-            File                = "Test-PathMTU.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Probes DontFragment payloads (1500/1428/1378/1308 MTU) in parallel to detect VPN/PPPoE MTU black holes."
+            Id                     = "DNSHijacking"
+            Name                   = "DNS Hijacking Check"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-DNSHijackingTest"
+            File                   = "Test-DNSHijacking.ps1"
+            Helpers                = @("Invoke-ParallelDnsResolve")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Detects transparent DNS interception (5.5.5.5 probe) and ISP NXDOMAIN search-page redirection."
         },
         [PSCustomObject]@{
-            Id                  = "CloudServices"
-            Name                = "Cloud Services"
-            Group               = "External"
-            Command             = "Invoke-CloudServicesTest"
-            File                = "Test-CloudServices.ps1"
-            Helpers             = @("Invoke-ParallelPing")
-            IncludeInRunAll     = $true
-            IncludeInIndividual = $true
-            Description         = "Pings 15 major cloud and public infrastructure endpoints concurrently."
+            Id                     = "PathMTU"
+            Name                   = "Path MTU"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-PathMTUTest"
+            File                   = "Test-PathMTU.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Probes DontFragment payloads (1500/1428/1378/1308 MTU) in parallel to detect VPN/PPPoE MTU black holes."
         },
         [PSCustomObject]@{
-            Id                  = "ExternalPortScan"
-            Name                = "External Port Scan"
-            Group               = "External"
-            Command             = "Invoke-ExternalPortScanTest"
-            File                = "Test-ExternalPortScan.ps1"
-            Helpers             = @("Invoke-ParallelTcpConnect")
-            IncludeInRunAll     = $false
-            IncludeInIndividual = $true
-            Description         = "Scans common external TCP ports on the detected WAN IP (or a custom host via Advanced -> Network Tools)."
+            Id                     = "DHCPServerTracker"
+            Name                   = "DHCP Server Tracker"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-DHCPServerTrackerTest"
+            File                   = "Test-DHCPServerTracker.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $true
+            IncludeInIndividual    = $true
+            Description            = "Logs DHCP server IP/MAC to a baseline file and alerts if the DHCP server MAC changes."
         },
         [PSCustomObject]@{
-            Id                  = "IPConfig"
-            Name                = "IP Configuration"
-            Group               = "Advanced"
-            Command             = "Invoke-IPConfigTask"
-            File                = "Get-IPConfig.ps1"
-            Helpers             = @()
-            IncludeInRunAll     = $false
-            IncludeInIndividual = $false
-            Description         = "Displays down/up network adapters and full IP configuration."
+            Id                     = "SiteTargets"
+            Name                   = "Site Devices"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-SiteTargetsTest"
+            File                   = "Test-SiteTargets.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $true
+            Description            = "Tests optional site-specific devices if a netdiag-site.json file is present."
+        },
+        [PSCustomObject]@{
+            Id                     = "ExternalPortScan"
+            Name                   = "External Port Scan"
+            Group                  = "Advanced"
+            Tier                   = "Advanced"
+            Phase                  = 3
+            Command                = "Invoke-ExternalPortScanTest"
+            File                   = "Test-ExternalPortScan.ps1"
+            Helpers                = @("Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $true
+            Description            = "Scans common external TCP ports on the WAN IP or a custom host."
+        },
+
+        # ---------------- Utility ----------------
+        [PSCustomObject]@{
+            Id                     = "IPConfig"
+            Name                   = "IP Configuration"
+            Group                  = "Utility"
+            Tier                   = "Utility"
+            Phase                  = 1
+            Command                = "Invoke-IPConfigTask"
+            File                   = "Get-IPConfig.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "Displays down/up network adapters and full IP configuration."
         }
     )
 }

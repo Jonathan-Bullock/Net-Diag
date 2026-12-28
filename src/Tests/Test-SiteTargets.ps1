@@ -4,6 +4,7 @@
 function Invoke-SiteTargetsTest {
     param(
         [string]$ConfigPath = $null,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 

@@ -137,6 +137,7 @@ try {
 function Invoke-DHCPRenewConsistencyTest {
     param(
         [int]$Cycles = 2,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 

@@ -1,7 +1,10 @@
 # NetDiag v16.1 - IP Configuration Inspector (UI-free modular task)
 
 function Invoke-IPConfigTask {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw    = [System.Diagnostics.Stopwatch]::StartNew()
     $lines = New-Object System.Collections.ArrayList

@@ -1,6 +1,6 @@
-# NetDiag v16.4 - Site Setting Config File Support (Issue #8)
-# Loads/saves site-specific device targets, custom port scan lists, and DHCP baseline paths
-# from netdiag-site.json so technicians can verify site-critical servers/printers/firewalls.
+# NetDiag v17.0 - Optional Site Setting Config File Support (Issue #8)
+# Completely optional and zero-footprint by default: NetDiag runs 100% portably as a single file
+# from Downloads, USB drives, or network shares without creating any files unless explicitly requested.
 
 function Get-NetDiagDataDirectory {
     $progData = Join-Path $env:ProgramData "NetDiag"
@@ -44,17 +44,16 @@ function Get-NetDiagSiteConfigPath {
             return $p
         }
     }
-    return (Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json")
+    # Do NOT touch or create any folders/files when no site config exists
+    return $null
 }
 
 function Get-NetDiagDefaultSiteConfig {
     return [PSCustomObject]@{
         SiteName          = "Default Site"
-        CustomTargets     = @(
-            # Add site-specific devices/services here, e.g.:
-            # @{ Name = "Firewall"; Host = "192.168.1.1"; Port = 443 }
-        )
+        CustomTargets     = @()
         ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
+        VoipSipServer     = ""
         DhcpBaselinePath  = ""
     }
 }
@@ -65,13 +64,14 @@ function Get-NetDiagSiteConfig {
     $resolvedPath = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
     $defaultCfg   = Get-NetDiagDefaultSiteConfig
 
-    if (-not (Test-Path -Path $resolvedPath)) {
+    if (-not $resolvedPath -or -not (Test-Path -Path $resolvedPath)) {
         return [PSCustomObject]@{
             ConfigPath        = $resolvedPath
             Exists            = $false
             SiteName          = $defaultCfg.SiteName
             CustomTargets     = @()
             ExternalScanPorts = $defaultCfg.ExternalScanPorts
+            VoipSipServer     = ""
             DhcpBaselinePath  = ""
             LoadError         = $null
         }
@@ -92,6 +92,7 @@ function Get-NetDiagSiteConfig {
             SiteName          = if ($raw.SiteName) { $raw.SiteName } else { $defaultCfg.SiteName }
             CustomTargets     = $targets
             ExternalScanPorts = $ports
+            VoipSipServer     = if ($raw.VoipSipServer) { $raw.VoipSipServer } else { "" }
             DhcpBaselinePath  = if ($raw.DhcpBaselinePath) { $raw.DhcpBaselinePath } else { "" }
             LoadError         = $null
         }
@@ -102,6 +103,7 @@ function Get-NetDiagSiteConfig {
             SiteName          = $defaultCfg.SiteName
             CustomTargets     = @()
             ExternalScanPorts = $defaultCfg.ExternalScanPorts
+            VoipSipServer     = ""
             DhcpBaselinePath  = ""
             LoadError         = $_.Exception.Message
         }
@@ -111,7 +113,9 @@ function Get-NetDiagSiteConfig {
 function Initialize-NetDiagSiteConfigFile {
     param([string]$ConfigPath = $null)
 
-    $targetPath = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    $existing   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    $targetPath = if ($existing) { $existing } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json" }
+
     if (-not (Test-Path -Path $targetPath)) {
         $dir = Split-Path -Path $targetPath -Parent
         if ($dir -and -not (Test-Path -Path $dir)) {
@@ -124,6 +128,7 @@ function Initialize-NetDiagSiteConfigFile {
                 [PSCustomObject]@{ Name = "Internal Server"; Host = "192.168.1.10"; Port = 445 }
             )
             ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
+            VoipSipServer     = ""
             DhcpBaselinePath  = ""
         }
         $json = $template | ConvertTo-Json -Depth 4

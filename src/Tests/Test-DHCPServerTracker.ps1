@@ -5,6 +5,7 @@
 function Invoke-DHCPServerTrackerTest {
     param(
         [string]$BaselinePath = $null,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 

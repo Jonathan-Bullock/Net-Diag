@@ -6,6 +6,7 @@ function Invoke-ExternalPortScanTest {
         [string]$Target = $null,
         [int[]]$Ports = @(),
         [int]$TimeoutMs = 2000,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
@@ -45,24 +46,29 @@ function Invoke-ExternalPortScanTest {
         8443 = "HTTPS-Alt"
     }
 
-    # Auto-detect WAN IP via ipinfo.io when no target is specified
+    # Auto-detect WAN IP via shared Context or ipinfo.io when no target is specified
     if ([string]::IsNullOrWhiteSpace($Target)) {
-        try {
-            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-        } catch { }
-        try {
-            $info   = Invoke-WebRequest -Uri "https://ipinfo.io/json" -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop | ConvertFrom-Json
-            $Target = $info.ip
-        } catch {
-            $sw.Stop()
-            return [PSCustomObject]@{
-                Name       = "External Port Scan"
-                Group      = "External"
-                Passed     = $false
-                Skipped    = $false
-                DurationMs = [int]$sw.ElapsedMilliseconds
-                Data       = $null
-                Lines      = @(@{ Text = "External Port Scan: FAILED`r`n - Could not determine WAN IP via ipinfo.io: $($_.Exception.Message)"; Color = "Red" })
+        if ($Context -and $Context.ContainsKey("WanInfo") -and $Context.WanInfo -and $Context.WanInfo.ip) {
+            $Target = $Context.WanInfo.ip
+        } else {
+            try {
+                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+            } catch { }
+            try {
+                $info   = Invoke-WebRequest -Uri "https://ipinfo.io/json" -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop | ConvertFrom-Json
+                $Target = $info.ip
+            } catch {
+                $sw.Stop()
+                return [PSCustomObject]@{
+                    Name       = "External Port Scan"
+                    Group      = "Advanced"
+                    Passed     = $false
+                    HasWarning = $false
+                    Skipped    = $false
+                    DurationMs = [int]$sw.ElapsedMilliseconds
+                    Data       = $null
+                    Lines      = @(@{ Text = "External Port Scan: FAILED`r`n - Could not determine WAN IP via ipinfo.io: $($_.Exception.Message)"; Color = "Red" })
+                }
             }
         }
     }

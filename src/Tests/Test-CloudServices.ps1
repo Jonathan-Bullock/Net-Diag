@@ -1,7 +1,10 @@
 # NetDiag v16.1 - Cloud Services Reachability Test (UI-free modular test)
 
 function Invoke-CloudServicesTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -58,12 +61,14 @@ function Invoke-CloudServicesTest {
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add(@{ Text = "Cloud Services Test (${elapsedSec}s):`r`n$tableOutput"; Color = "Black" })
 
+    $hasWarning = $false
     if ($successRate -gt 90) {
         [void]$lines.Add(@{ Text = "Great Success Rate: $successCount of $total reachable ($successRate%)"; Color = "Green" })
         $passed = $true
     } elseif ($successRate -ge 75) {
         [void]$lines.Add(@{ Text = "Acceptable Success Rate: $successCount of $total reachable ($successRate%)"; Color = "DarkOrange" })
-        $passed = $true
+        $passed     = $true
+        $hasWarning = $true
     } else {
         [void]$lines.Add(@{ Text = "Low Success Rate (Concern): $successCount of $total reachable ($successRate%)"; Color = "Red" })
         $passed = $false
@@ -73,6 +78,7 @@ function Invoke-CloudServicesTest {
         Name       = "Cloud Services"
         Group      = "External"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = [PSCustomObject]@{

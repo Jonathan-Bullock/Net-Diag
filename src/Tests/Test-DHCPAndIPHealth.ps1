@@ -3,7 +3,10 @@
 # plus Static IP/DNS override detection and recent DHCP Client event log errors.
 
 function Invoke-DHCPAndIPHealthTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $lines = New-Object System.Collections.ArrayList
@@ -33,7 +36,11 @@ function Invoke-DHCPAndIPHealthTest {
     $text = "DHCP & IP Health Test:`r`n"
 
     try {
-        $upAdapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+        $upAdapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
+            @($Context.UpAdapters)
+        } else {
+            @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+        }
         if ($upAdapters.Count -eq 0) {
             $text += " - No active (Up) network adapters found.`r`n"
             $hasError = $true
@@ -159,6 +166,7 @@ function Invoke-DHCPAndIPHealthTest {
         Name       = "DHCP & IP Health"
         Group      = "Physical Link"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = [PSCustomObject]@{

@@ -1,7 +1,10 @@
 # NetDiag v16.1 - Physical Link Test (UI-free modular test)
 
 function Invoke-PhysicalLinkTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw        = [System.Diagnostics.Stopwatch]::StartNew()
     $connected = $false
@@ -10,7 +13,11 @@ function Invoke-PhysicalLinkTest {
     $dataList  = New-Object System.Collections.ArrayList
 
     try {
-        $adapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+        $adapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
+            @($Context.UpAdapters)
+        } else {
+            @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+        }
         if ($adapters.Count -gt 0) {
             $text += "Connected Adapters:`r`n"
             foreach ($adapter in $adapters) {

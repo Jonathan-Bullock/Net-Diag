@@ -7,6 +7,7 @@ function Invoke-LatencyJitterTest {
         [int]$Samples = 10,
         [int]$IntervalMs = 75,
         [int]$TimeoutMs = 1000,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
@@ -14,11 +15,15 @@ function Invoke-LatencyJitterTest {
     $text = "Latency & Jitter Burst Test ($Samples samples):`r`n"
 
     $gateway = $null
-    try {
-        $gateway = (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
-            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-            Select-Object -First 1
-    } catch { }
+    if ($Context -and $Context.ContainsKey("DefaultGateways") -and $Context.DefaultGateways) {
+        $gateway = @($Context.DefaultGateways) | Select-Object -First 1
+    } else {
+        try {
+            $gateway = (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                Select-Object -First 1
+        } catch { }
+    }
 
     $targets = New-Object System.Collections.ArrayList
     if ($gateway) {
@@ -146,10 +151,17 @@ function Invoke-LatencyJitterTest {
     $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
     $text = $text -replace "^Latency & Jitter Burst Test", "Latency & Jitter Burst Test (${elapsedSec}s) -"
 
+    if ($Context) {
+        $Context["LatencyStats"] = $statsList.ToArray()
+    }
+
+    $hasWarning = ($color -eq "DarkOrange")
+
     return [PSCustomObject]@{
         Name       = "Latency & Jitter"
         Group      = "GateWay"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = $statsList.ToArray()

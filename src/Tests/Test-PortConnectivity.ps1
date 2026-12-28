@@ -1,7 +1,10 @@
 # NetDiag v16.1 - Port Connectivity Test (UI-free modular test)
 
 function Invoke-PortConnectivityTest {
-    param([hashtable]$CancelFlag = $null)
+    param(
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
 
     $sw          = [System.Diagnostics.Stopwatch]::StartNew()
     $success     = $false

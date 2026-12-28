@@ -5,6 +5,7 @@ function Invoke-PathMTUTest {
     param(
         [string]$Target = "1.1.1.1",
         [int]$TimeoutMs = 1500,
+        [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
 
@@ -64,8 +65,9 @@ function Invoke-PathMTUTest {
         $text += " - MTU $($job.Mtu) (payload $($job.Payload) bytes, DF): $resLabel`r`n"
     }
 
-    $passed = ($highestMtu -gt 0)
-    $color  = if ($highestMtu -ge 1500) {
+    $passed     = ($highestMtu -gt 0)
+    $hasWarning = ($highestMtu -gt 0 -and $highestMtu -lt 1500)
+    $color      = if ($highestMtu -ge 1500) {
         $text += " - Standard Ethernet MTU (1500) supported.`r`n"
         "Green"
     } elseif ($highestMtu -gt 0) {
@@ -82,8 +84,9 @@ function Invoke-PathMTUTest {
 
     return [PSCustomObject]@{
         Name       = "Path MTU"
-        Group      = "External"
+        Group      = "Advanced"
         Passed     = $passed
+        HasWarning = $hasWarning
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
         Data       = [PSCustomObject]@{
