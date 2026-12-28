@@ -1,4 +1,4 @@
-﻿# NetDiag v17.5 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.6 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -442,7 +442,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.5"
+$script:NetDiagVersion = "17.6"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -784,7 +784,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.5")
+    param([string]$Version = "17.6")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -803,7 +803,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.5")
+    param([string]$Version = "17.6")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -880,7 +880,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.5",
+        [string]$Version = "17.6",
         [string]$ScriptRoot = $null
     )
 
@@ -921,7 +921,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.5",
+        [string]$Version = "17.6",
         [string]$SourceExePath = $null
     )
 
@@ -3081,7 +3081,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.5"
+            $req.UserAgent = "NetDiag/17.6"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3574,7 +3574,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.5`r`n" +
+                "User-Agent: NetDiag/17.6`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -5762,6 +5762,14 @@ $script:DiagramNodeCmdStates = @{
     ISP     = @{}
     Cloud   = @{}
 }
+$script:HoveredDiagramNode = $null
+$script:DiagramNodeTooltips = @{
+    PC      = "Click to re-test This PC (Physical Link & DHCP Health)"
+    Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
+    DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
+    ISP     = "Click to re-test ISP / WAN (ISP Gateway Ping & Traceroute/PathPing)"
+    Cloud   = "Click to re-test Internet (External Ping, Ports, HTTP & Cloud Services)"
+}
 
 function Get-DiagramNodeAggregateState {
     param([string]$NodeKey)
@@ -5819,6 +5827,31 @@ function Reset-DiagramState {
     if ($diagramPanel) { $diagramPanel.Invalidate() }
 }
 
+function Get-DiagramNodeAtPoint {
+    param(
+        [System.Windows.Forms.Panel]$Panel,
+        [int]$X,
+        [int]$Y
+    )
+    $w = [int]$Panel.ClientSize.Width
+    $h = [int]$Panel.ClientSize.Height
+    if ($w -lt 120 -or $h -lt 50 -or $Y -lt 2 -or $Y -gt ($h - 2)) { return $null }
+
+    $count   = $script:DiagramNodeOrder.Count
+    $marginX = 52
+    $spanX   = [Math]::Max(40, ($w - ($marginX * 2)))
+    $stepX   = $spanX / [double]($count - 1)
+    $halfHit = [int][Math]::Min(46, [Math]::Floor($stepX / 2.2))
+
+    for ($i = 0; $i -lt $count; $i++) {
+        $cx = [int][Math]::Round($marginX + ($i * $stepX))
+        if ($X -ge ($cx - $halfHit) -and $X -le ($cx + $halfHit)) {
+            return $script:DiagramNodeOrder[$i]
+        }
+    }
+    return $null
+}
+
 $diagramPanel = New-Object System.Windows.Forms.Panel
 $diagramPanel.Location    = New-Object System.Drawing.Point(10, 565)
 $diagramPanel.Size        = New-Object System.Drawing.Size(584, 82)
@@ -5831,6 +5864,40 @@ try {
 } catch { }
 
 $diagramPanel.Add_Resize({ $diagramPanel.Invalidate() })
+$diagramPanel.Add_MouseMove({
+    param($sender, $e)
+    $hit = Get-DiagramNodeAtPoint -Panel $sender -X $e.X -Y $e.Y
+    if ($hit -ne $script:HoveredDiagramNode) {
+        $script:HoveredDiagramNode = $hit
+        if ($hit -and -not $script:RunState.IsRunning) {
+            $sender.Cursor = [System.Windows.Forms.Cursors]::Hand
+            if ($script:DiagramNodeTooltips.ContainsKey($hit)) {
+                $toolTip.SetToolTip($sender, $script:DiagramNodeTooltips[$hit])
+            }
+        } else {
+            $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+            $toolTip.SetToolTip($sender, "Live network path status — click any device icon to re-test that section")
+        }
+        $sender.Invalidate()
+    }
+})
+$diagramPanel.Add_MouseLeave({
+    param($sender, $e)
+    if ($null -ne $script:HoveredDiagramNode) {
+        $script:HoveredDiagramNode = $null
+        $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+        $sender.Invalidate()
+    }
+})
+$diagramPanel.Add_MouseClick({
+    param($sender, $e)
+    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+    if ($script:RunState.IsRunning) { return }
+    $hit = Get-DiagramNodeAtPoint -Panel $sender -X $e.X -Y $e.Y
+    if ($hit) {
+        Start-DiagramNodeRun -NodeKey $hit
+    }
+})
 $diagramPanel.Add_Paint({
     param($sender, $e)
     $g = $e.Graphics
@@ -5889,11 +5956,24 @@ $diagramPanel.Add_Paint({
 
     # Draw each device icon + status halo + label
     for ($i = 0; $i -lt $count; $i++) {
-        $key   = $script:DiagramNodeOrder[$i]
-        $state = $nodeStates[$i]
-        $col   = Get-DiagramStateColor -State $state
-        $cx    = [int]$nodeCenters[$i]
-        $cy    = $centerY
+        $key       = $script:DiagramNodeOrder[$i]
+        $state     = $nodeStates[$i]
+        $col       = Get-DiagramStateColor -State $state
+        $cx        = [int]$nodeCenters[$i]
+        $cy        = $centerY
+        $isHovered = ($key -eq $script:HoveredDiagramNode -and -not $script:RunState.IsRunning)
+
+        if ($isHovered) {
+            $hoverBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 240, 252))
+            $hoverPen   = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(165, 195, 232), 1)
+            try {
+                $g.FillRectangle($hoverBrush, [int]($cx - 44), 3, 88, [int]($h - 6))
+                $g.DrawRectangle($hoverPen, [int]($cx - 44), 3, 88, [int]($h - 6))
+            } finally {
+                $hoverBrush.Dispose()
+                $hoverPen.Dispose()
+            }
+        }
 
         $bgColor = switch ($state) {
             "Running" { [System.Drawing.Color]::FromArgb(232, 240, 254) }
@@ -5903,8 +5983,9 @@ $diagramPanel.Add_Paint({
             default   { [System.Drawing.Color]::White }
         }
 
+        $borderWidth = if ($isHovered) { 2.8 } else { 2.0 }
         $circleBrush = New-Object System.Drawing.SolidBrush($bgColor)
-        $circlePen   = New-Object System.Drawing.Pen($col, 2)
+        $circlePen   = New-Object System.Drawing.Pen($col, $borderWidth)
         $iconPen     = New-Object System.Drawing.Pen($col, 1.7)
         $iconBrush   = New-Object System.Drawing.SolidBrush($col)
         $textBrush   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(35, 35, 35))
@@ -5989,7 +6070,7 @@ $toolTip.InitialDelay = 500
 $toolTip.ReshowDelay  = 500
 $toolTip.ShowAlways   = $true
 $toolTip.SetToolTip($creditLink, "Visit https://jo-labs.net")
-$toolTip.SetToolTip($diagramPanel, "Live network path status (updates automatically as diagnostics run)")
+$toolTip.SetToolTip($diagramPanel, "Live network path status — click any device icon to re-test that section")
 
 <#-----------------------------------------Unified Right-Side Live Status & Quick-Run Drawer----------------------------------------#>
 # Single unified view (no separate Individual Tests tab): every test label is a clickable button
@@ -6806,6 +6887,47 @@ function Start-ExternalRun {
         -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
         -TotalTaskCount $tasks.Count `
         -UseSharedContext $true
+}
+
+function Start-DiagramNodeRun {
+    param([string]$NodeKey)
+    switch ($NodeKey) {
+        "PC" {
+            Start-PhysicalLinkRun
+        }
+        "Gateway" {
+            $tasks = @(
+                @{ Name = "Local Gateway Ping"; Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest" },
+                @{ Name = "Latency & Jitter";   Group = "GateWay"; Command = "Invoke-LatencyJitterTest" }
+            )
+            Start-DiagnosticRun `
+                -RunTitle "Local Gateway Tests" `
+                -HeaderText "=== Re-Testing Gateway Section (Parallel) ===" `
+                -Phases @(,$tasks) `
+                -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
+                -TotalTaskCount $tasks.Count `
+                -UseSharedContext $true
+        }
+        "DNS" {
+            Start-DNSRun
+        }
+        "ISP" {
+            $tasks = @(
+                @{ Name = "ISP Gateway Ping";      Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
+                @{ Name = "Traceroute / PathPing"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
+            )
+            Start-DiagnosticRun `
+                -RunTitle "ISP / WAN Tests" `
+                -HeaderText "=== Re-Testing ISP / WAN Section (Parallel) ===" `
+                -Phases @(,$tasks) `
+                -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
+                -TotalTaskCount $tasks.Count `
+                -UseSharedContext $true
+        }
+        "Cloud" {
+            Start-ExternalRun
+        }
+    }
 }
 
 function Start-SuiteRun {
