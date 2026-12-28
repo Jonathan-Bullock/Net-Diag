@@ -175,5 +175,7 @@ Export-ModuleMember -Function @(
     "Invoke-VoIPTest",
     "Invoke-CGNATTest",
     "Invoke-ExternalPortScanTest",
+    "Invoke-SwitchLLDPTest",
+    "Invoke-LANSwitchDiscoveryTest",
     "Invoke-IPConfigTask"
 )
