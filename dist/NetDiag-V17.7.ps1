@@ -1,4 +1,4 @@
-﻿# NetDiag v17.6 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.7 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -442,7 +442,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.6"
+$script:NetDiagVersion = "17.7"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -784,7 +784,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.6")
+    param([string]$Version = "17.7")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -803,7 +803,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.6")
+    param([string]$Version = "17.7")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -880,7 +880,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.6",
+        [string]$Version = "17.7",
         [string]$ScriptRoot = $null
     )
 
@@ -921,7 +921,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.6",
+        [string]$Version = "17.7",
         [string]$SourceExePath = $null
     )
 
@@ -3081,7 +3081,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.6"
+            $req.UserAgent = "NetDiag/17.7"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3574,7 +3574,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.6`r`n" +
+                "User-Agent: NetDiag/17.7`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -5411,6 +5411,92 @@ function Invoke-LANSwitchDiscoveryTest {
                     $cli.Close()
                 } catch { }
             }
+
+            # Grab HTTP Server header / HTML <title> if TCP 80 is open (helps identify switches/APs/routers)
+            if ($openPts -contains 80) {
+                try {
+                    $cli = New-Object System.Net.Sockets.TcpClient
+                    $ar  = $cli.BeginConnect($ip, 80, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(500, $false) -and $cli.Connected) {
+                        $ns = $cli.GetStream()
+                        $ns.ReadTimeout  = 500
+                        $ns.WriteTimeout = 500
+                        $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("GET / HTTP/1.0`r`nHost: $ip`r`nConnection: close`r`n`r`n")
+                        $ns.Write($reqBytes, 0, $reqBytes.Length)
+                        $buf  = New-Object byte[] 1536
+                        $read = $ns.Read($buf, 0, $buf.Length)
+                        if ($read -gt 0) {
+                            $httpTxt = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
+                            if ($httpTxt -match '(?is)<title>\s*([^<]{2,60}?)\s*</title>') {
+                                $tClean = ($matches[1] -replace '\s+', ' ').Trim()
+                                if ($tClean -and $tClean -notmatch '^(301|302|400|401|403|404|Moved|Redirect|Document)') {
+                                    Add-OrUpdateDevice -IP $ip -Detail "HTTP:$tClean"
+                                }
+                            } elseif ($httpTxt -match '(?mi)^Server:\s*([^\r\n]{2,45})') {
+                                $sClean = $matches[1].Trim()
+                                if ($sClean) { Add-OrUpdateDevice -IP $ip -Detail "HTTP:$sClean" }
+                            }
+                        }
+                    }
+                    $cli.Close()
+                } catch { }
+            }
+        }
+    }
+
+    function Get-NetworkDeviceTypeGuess {
+        param($Dev)
+        $sig = (@($Dev.Name) + @($Dev.Details)) -join " "
+        $vnd = "$($Dev.Vendor)"
+        $srcs = @($Dev.Sources)
+
+        # 1. High-confidence model / banner / protocol classification
+        if ($sig -match '(?i)\b(FortiGate|SonicWall|WatchGuard|Firebox|Palo Alto|Sophos|pfSense|OPNsense|Meraki MX|UDM|USG|UXG|UCG|EdgeRouter|ER-|Vigor)\b') {
+            return "Firewall / Gateway"
+        }
+        if ($sig -match '(?i)\b(USW|US-|ES-|EdgeSwitch|FortiSwitch|Catalyst|ProCurve|ArubaOS-Switch|Aruba 2\d{3}|Aruba 6\d{3}|JL\d{3}|CBS\d{3}|SG\d{3}|GS\d{3}|MS\d{3}|XS\d{3}|TL-SG|JetStream|PowerConnect|Nexus|ICX|CRS\d|CSS\d|Switch)\b') {
+            return "Switch"
+        }
+        if ($sig -match '(?i)\b(UAP|U6-|U7-|UWB|AC-Pro|AC-Lite|AC-LR|NanoHD|FlexHD|Meraki MR|Aironet|Aruba Instant|IAP-|Ruckus|ZoneFlex|Unleashed|EAP\d|Omada AP|OpenMesh|Access Point|WLAN)\b') {
+            return "Wireless AP"
+        }
+        if ($sig -match '(?i)\b(LaserJet|Printer|Brother|Canon|Epson|Xerox|Ricoh|Kyocera|OfficeJet|MFP)\b') {
+            return "Printer / MFP"
+        }
+        if ($sig -match '(?i)\b(Yealink|Polycom|Grandstream|Cisco SPA|SIP Phone|VoIP)\b') {
+            return "VoIP Phone"
+        }
+        if (($srcs -contains "Gateway") -or ($sig -match '(?i)InternetGatewayDevice|RouterOS|ROSSSH|\bRouter\b|\bGateway\b')) {
+            return "Router / Gateway"
+        }
+
+        # 2. Vendor-based best guess when no model string was exposed
+        switch ($vnd) {
+            "Fortinet"       { return "Firewall / Switch (Est.)" }
+            "SonicWall"      { return "Firewall (Est.)" }
+            "WatchGuard"     { return "Firewall (Est.)" }
+            "Palo Alto"      { return "Firewall (Est.)" }
+            "Sophos"         { return "Firewall (Est.)" }
+            "DrayTek"        { return "Router (Est.)" }
+            "MikroTik"       { return "Router / Switch (Est.)" }
+            "HPE Switch"     { return "Switch (Est.)" }
+            "Extreme"        { return "Switch (Est.)" }
+            "Brocade"        { return "Switch (Est.)" }
+            "Juniper"        { return "Switch / Router (Est.)" }
+            "Ruckus"         { return "Wireless AP (Est.)" }
+            "EnGenius"       { return "Wireless AP / Switch (Est.)" }
+            "Datto/OpenMesh" { return "Wireless AP / Switch (Est.)" }
+            "Datto"          { return "Switch / AP (Est.)" }
+            "Ubiquiti"       { return "Switch / AP (Est.)" }
+            "Cisco"          { return "Switch / Router (Est.)" }
+            "Cisco Meraki"   { return "Switch / AP (Est.)" }
+            "Aruba/HPE"      { return "Switch / AP (Est.)" }
+            "Netgear"        { return "Switch / AP (Est.)" }
+            "TP-Link"        { return "Switch / AP (Est.)" }
+            "ZyXEL"          { return "Switch / Router (Est.)" }
+            "Dell"           { return "Server / Switch (Est.)" }
+            "VMware"         { return "Hypervisor / VM (Est.)" }
+            default          { return "Network Device" }
         }
     }
 
@@ -5422,9 +5508,11 @@ function Invoke-LANSwitchDiscoveryTest {
         $d = $discoveredByIp[$ip]
         $portStr = if ($d.Ports.Count -gt 0) { ($d.Ports -join ",") } else { "-" }
         $detStr  = if ($d.Details.Count -gt 0) { ($d.Details -join " | ") } else { "-" }
-        if ($detStr.Length -gt 65) { $detStr = $detStr.Substring(0, 62) + "..." }
+        if ($detStr.Length -gt 55) { $detStr = $detStr.Substring(0, 52) + "..." }
+        $devType = Get-NetworkDeviceTypeGuess -Dev $d
         [void]$rows.Add([PSCustomObject]@{
             IP      = $d.IP
+            Type    = $devType
             Vendor  = if ($d.Vendor) { $d.Vendor } else { ($d.Sources -join "/") }
             Name    = if ($d.Name) { $d.Name } else { "-" }
             Ports   = $portStr
@@ -5439,7 +5527,7 @@ function Invoke-LANSwitchDiscoveryTest {
         [void]$lines.Add(@{ Text = "LAN Switch & Network Gear Discovery (${elapsedSec}s) [BETA]:"; Color = "Green"; Bold = $true })
         $subTxt = if ($sweptSubnets.Count -gt 0) { "Subnets swept: $($sweptSubnets -join ', ') | ARP entries inspected: $arpTotal" } else { "ARP entries inspected: $arpTotal" }
         [void]$lines.Add(@{ Text = " - $subTxt`r`n - Discovered $($rows.Count) network device(s):"; Color = "Green" })
-        $table = ($rows | Format-Table IP, Vendor, Name, Ports, Details -AutoSize | Out-String -Width 140).Trim()
+        $table = ($rows | Format-Table IP, Type, Vendor, Name, Ports, Details -AutoSize | Out-String -Width 155).Trim()
         [void]$lines.Add(@{ Text = $table; Color = "Green" })
         return [PSCustomObject]@{
             Name       = "LAN Switch Discovery"
@@ -5743,10 +5831,10 @@ $script:CommandToDiagramNode = @{
     "Invoke-DNSServersPerInterfaceTest" = "DNS"
     "Invoke-LocalDNSTest"              = "DNS"
     "Invoke-PublicDNSTest"             = "DNS"
-    "Invoke-DNSHijackingTest"          = "DNS"
     "Invoke-ISPGatewayPingTest"        = "ISP"
     "Invoke-TraceRouteTest"            = "ISP"
     "Invoke-CGNATTest"                 = "ISP"
+    "Invoke-DNSHijackingTest"          = "ISP"
     "Invoke-PathMTUTest"               = "ISP"
     "Invoke-ExternalPingTest"          = "Cloud"
     "Invoke-PortConnectivityTest"      = "Cloud"
@@ -5767,7 +5855,7 @@ $script:DiagramNodeTooltips = @{
     PC      = "Click to re-test This PC (Physical Link & DHCP Health)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
-    ISP     = "Click to re-test ISP / WAN (ISP Gateway Ping & Traceroute/PathPing)"
+    ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
     Cloud   = "Click to re-test Internet (External Ping, Ports, HTTP & Cloud Services)"
 }
 
@@ -6912,16 +7000,21 @@ function Start-DiagramNodeRun {
             Start-DNSRun
         }
         "ISP" {
-            $tasks = @(
-                @{ Name = "ISP Gateway Ping";      Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
-                @{ Name = "Traceroute / PathPing"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
+            $p1 = @(
+                @{ Name = "ISP Gateway Ping";      Group = "GateWay";  Command = "Invoke-ISPGatewayPingTest" },
+                @{ Name = "Traceroute / PathPing"; Group = "GateWay";  Command = "Invoke-TraceRouteTest" },
+                @{ Name = "DNS Hijacking Check";   Group = "Advanced"; Command = "Invoke-DNSHijackingTest" }
             )
+            $p2 = @(
+                @{ Name = "CGNAT Detection";       Group = "Advanced"; Command = "Invoke-CGNATTest" }
+            )
+            $allCmds = @($p1 + $p2 | ForEach-Object { $_.Command })
             Start-DiagnosticRun `
                 -RunTitle "ISP / WAN Tests" `
-                -HeaderText "=== Re-Testing ISP / WAN Section (Parallel) ===" `
-                -Phases @(,$tasks) `
-                -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
-                -TotalTaskCount $tasks.Count `
+                -HeaderText "=== Re-Testing ISP / WAN Section (ISP Gateway, PathPing, DNS Hijacking & CGNAT) ===" `
+                -Phases @($p1, $p2) `
+                -QueuedCommands $allCmds `
+                -TotalTaskCount $allCmds.Count `
                 -UseSharedContext $true
         }
         "Cloud" {

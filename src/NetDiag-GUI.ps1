@@ -1,4 +1,4 @@
-# NetDiag v17.6 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.7 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -252,10 +252,10 @@ $script:CommandToDiagramNode = @{
     "Invoke-DNSServersPerInterfaceTest" = "DNS"
     "Invoke-LocalDNSTest"              = "DNS"
     "Invoke-PublicDNSTest"             = "DNS"
-    "Invoke-DNSHijackingTest"          = "DNS"
     "Invoke-ISPGatewayPingTest"        = "ISP"
     "Invoke-TraceRouteTest"            = "ISP"
     "Invoke-CGNATTest"                 = "ISP"
+    "Invoke-DNSHijackingTest"          = "ISP"
     "Invoke-PathMTUTest"               = "ISP"
     "Invoke-ExternalPingTest"          = "Cloud"
     "Invoke-PortConnectivityTest"      = "Cloud"
@@ -276,7 +276,7 @@ $script:DiagramNodeTooltips = @{
     PC      = "Click to re-test This PC (Physical Link & DHCP Health)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
-    ISP     = "Click to re-test ISP / WAN (ISP Gateway Ping & Traceroute/PathPing)"
+    ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
     Cloud   = "Click to re-test Internet (External Ping, Ports, HTTP & Cloud Services)"
 }
 
@@ -1421,16 +1421,21 @@ function Start-DiagramNodeRun {
             Start-DNSRun
         }
         "ISP" {
-            $tasks = @(
-                @{ Name = "ISP Gateway Ping";      Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
-                @{ Name = "Traceroute / PathPing"; Group = "GateWay"; Command = "Invoke-TraceRouteTest" }
+            $p1 = @(
+                @{ Name = "ISP Gateway Ping";      Group = "GateWay";  Command = "Invoke-ISPGatewayPingTest" },
+                @{ Name = "Traceroute / PathPing"; Group = "GateWay";  Command = "Invoke-TraceRouteTest" },
+                @{ Name = "DNS Hijacking Check";   Group = "Advanced"; Command = "Invoke-DNSHijackingTest" }
             )
+            $p2 = @(
+                @{ Name = "CGNAT Detection";       Group = "Advanced"; Command = "Invoke-CGNATTest" }
+            )
+            $allCmds = @($p1 + $p2 | ForEach-Object { $_.Command })
             Start-DiagnosticRun `
                 -RunTitle "ISP / WAN Tests" `
-                -HeaderText "=== Re-Testing ISP / WAN Section (Parallel) ===" `
-                -Phases @(,$tasks) `
-                -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
-                -TotalTaskCount $tasks.Count `
+                -HeaderText "=== Re-Testing ISP / WAN Section (ISP Gateway, PathPing, DNS Hijacking & CGNAT) ===" `
+                -Phases @($p1, $p2) `
+                -QueuedCommands $allCmds `
+                -TotalTaskCount $allCmds.Count `
                 -UseSharedContext $true
         }
         "Cloud" {
