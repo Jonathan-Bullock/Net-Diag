@@ -73,7 +73,7 @@ function Invoke-SiteTargetsTest {
         $sw.Stop()
         return [PSCustomObject]@{
             Name       = "Site Devices"
-            Group      = "GateWay"
+            Group      = "Beta"
             Passed     = $false
             Skipped    = $false
             DurationMs = [int]$sw.ElapsedMilliseconds
@@ -87,13 +87,13 @@ function Invoke-SiteTargetsTest {
         $sw.Stop()
         return [PSCustomObject]@{
             Name       = "Site Devices"
-            Group      = "GateWay"
+            Group      = "Beta"
             Passed     = $false
             Skipped    = $true
             DurationMs = [int]$sw.ElapsedMilliseconds
             Data       = $siteCfg
             Lines      = @(@{
-                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Optional Site Config -> Configure & Run Site Devices..."
+                Text  = "Site Devices Test: SKIPPED`r`n - No custom site targets configured.`r`n - Open Advanced -> Beta Tests (Admin) -> Site Devices (CSV) -> Configure & Run Site Devices..."
                 Color = "Black"
             })
         }
@@ -161,7 +161,7 @@ function Invoke-SiteTargetsTest {
 
     return [PSCustomObject]@{
         Name       = "Site Devices"
-        Group      = "GateWay"
+        Group      = "Beta"
         Passed     = $passed
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds

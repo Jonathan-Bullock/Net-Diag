@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.10"
+$script:NetDiagVersion = "17.11"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -262,20 +262,6 @@ function Get-NetDiagTestRegistry {
             Description            = "Logs DHCP server IP/MAC to a baseline file and alerts if the DHCP server MAC changes."
         },
         [PSCustomObject]@{
-            Id                     = "SiteTargets"
-            Name                   = "Site Devices"
-            Group                  = "Advanced"
-            Tier                   = "Advanced"
-            Phase                  = 3
-            Command                = "Invoke-SiteTargetsTest"
-            File                   = "Test-SiteTargets.ps1"
-            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
-            IncludeInRunAll        = $false
-            IncludeInAdvancedSuite = $false
-            IncludeInIndividual    = $true
-            Description            = "Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
-        },
-        [PSCustomObject]@{
             Id                     = "ExternalPortScan"
             Name                   = "External Port Scan"
             Group                  = "Advanced"
@@ -318,6 +304,20 @@ function Get-NetDiagTestRegistry {
             IncludeInAdvancedSuite = $false
             IncludeInIndividual    = $false
             Description            = "[BETA] Fast LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
+        },
+        [PSCustomObject]@{
+            Id                     = "SiteTargets"
+            Name                   = "Site Devices"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-SiteTargetsTest"
+            File                   = "Test-SiteTargets.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA] Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
         },
 
         # ---------------- Utility ----------------
