@@ -1,4 +1,4 @@
-# NetDiag v17.5 - LAN Switch & Network Gear Discovery (Beta)
+# NetDiag v17.9 - LAN Switch & Network Gear Discovery (Beta)
 # Zero-dependency parallel discovery combining:
 #   1. Ubiquiti / UniFi / EdgeSwitch L2 Broadcast Discovery (UDP 10001)
 #   2. SSDP Multicast Discovery (239.255.255.250:1900)
@@ -419,15 +419,51 @@ function Invoke-LANSwitchDiscoveryTest {
     $sw.Stop()
     $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
 
+    $sortedIps = @(
+        $discoveredByIp.Keys | Sort-Object {
+            try {
+                $parts = $_ -split '\.'
+                if ($parts.Count -eq 4) {
+                    return ("{0:D3}.{1:D3}.{2:D3}.{3:D3}" -f [int]$parts[0], [int]$parts[1], [int]$parts[2], [int]$parts[3])
+                }
+            } catch { }
+            return $_
+        }
+    )
+
+    function Format-LanCell {
+        param([string]$Text, [int]$Width)
+        if ($null -eq $Text) { $Text = "" }
+        if ($Text.Length -gt $Width) {
+            if ($Width -gt 3) { return ($Text.Substring(0, $Width - 3) + "...") }
+            return $Text.Substring(0, $Width)
+        }
+        return $Text.PadRight($Width)
+    }
+
     $rows = New-Object System.Collections.ArrayList
-    foreach ($ip in ($discoveredByIp.Keys | Sort-Object)) {
+    $hasWebUi = $false
+    foreach ($ip in $sortedIps) {
         $d = $discoveredByIp[$ip]
-        $portStr = if ($d.Ports.Count -gt 0) { ($d.Ports -join ",") } else { "-" }
+        $openPorts = @($d.Ports)
+        $portStr = if ($openPorts.Count -gt 0) { ($openPorts -join ",") } else { "-" }
         $detStr  = if ($d.Details.Count -gt 0) { ($d.Details -join " | ") } else { "-" }
-        if ($detStr.Length -gt 55) { $detStr = $detStr.Substring(0, 52) + "..." }
         $devType = Get-NetworkDeviceTypeGuess -Dev $d
+
+        # Clickable Web UI URL when port 443 (HTTPS preferred) or 80 (HTTP) is open
+        $webUrl = ""
+        if ($openPorts -contains 443) {
+            $webUrl = "https://$($d.IP)"
+            $hasWebUi = $true
+        } elseif ($openPorts -contains 80) {
+            $webUrl = "http://$($d.IP)"
+            $hasWebUi = $true
+        }
+
         [void]$rows.Add([PSCustomObject]@{
             IP      = $d.IP
+            WebUI   = $webUrl
+            Link    = if ($webUrl) { $webUrl } else { $d.IP }
             Type    = $devType
             Vendor  = if ($d.Vendor) { $d.Vendor } else { ($d.Sources -join "/") }
             Name    = if ($d.Name) { $d.Name } else { "-" }
@@ -442,9 +478,33 @@ function Invoke-LANSwitchDiscoveryTest {
     if ($rows.Count -gt 0) {
         [void]$lines.Add(@{ Text = "LAN Switch & Network Gear Discovery (${elapsedSec}s) [BETA]:"; Color = "Green"; Bold = $true })
         $subTxt = if ($sweptSubnets.Count -gt 0) { "Subnets swept: $($sweptSubnets -join ', ') | ARP entries inspected: $arpTotal" } else { "ARP entries inspected: $arpTotal" }
-        [void]$lines.Add(@{ Text = " - $subTxt`r`n - Discovered $($rows.Count) network device(s):"; Color = "Green" })
-        $table = ($rows | Format-Table IP, Type, Vendor, Name, Ports, Details -AutoSize | Out-String -Width 155).Trim()
-        [void]$lines.Add(@{ Text = $table; Color = "Green" })
+        $webHint = if ($hasWebUi) { " (click any http:// or https:// IP to open web UI)" } else { "" }
+        [void]$lines.Add(@{ Text = " - $subTxt`r`n - Discovered $($rows.Count) network device(s)${webHint}:"; Color = "Green" })
+
+        # Clean fixed-width columns (72 chars wide) so rows never wrap in the GUI output box
+        $wLink = 23; $wType = 20; $wVend = 13; $wPort = 9
+        $hdrLine = (Format-LanCell "IP / Web UI" $wLink) + "  " + (Format-LanCell "Type" $wType) + "  " + (Format-LanCell "Vendor" $wVend) + "  " + (Format-LanCell "Ports" $wPort)
+        $sepLine = ("-" * $wLink) + "  " + ("-" * $wType) + "  " + ("-" * $wVend) + "  " + ("-" * $wPort)
+        [void]$lines.Add(@{ Text = $hdrLine; Color = "DarkSlateGray"; Bold = $true })
+        [void]$lines.Add(@{ Text = $sepLine; Color = "DimGray" })
+
+        foreach ($r in $rows) {
+            # Keep Link untruncated so RichTextBox DetectUrls preserves the full clickable URL
+            $linkCell = if ($r.Link.Length -lt $wLink) { $r.Link.PadRight($wLink) } else { $r.Link }
+            $rowLine  = $linkCell + "  " + (Format-LanCell $r.Type $wType) + "  " + (Format-LanCell $r.Vendor $wVend) + "  " + (Format-LanCell $r.Ports $wPort)
+            [void]$lines.Add(@{ Text = $rowLine; Color = "Green" })
+
+            $metaParts = New-Object System.Collections.ArrayList
+            if ($r.Name -and $r.Name -ne "-") { [void]$metaParts.Add("Host: $($r.Name)") }
+            if ($r.MAC)                       { [void]$metaParts.Add("MAC: $($r.MAC)") }
+            if ($r.Details -and $r.Details -ne "-") { [void]$metaParts.Add($r.Details) }
+            if ($metaParts.Count -gt 0) {
+                $metaLine = "   -> " + ($metaParts -join " | ")
+                if ($metaLine.Length -gt 115) { $metaLine = $metaLine.Substring(0, 112) + "..." }
+                [void]$lines.Add(@{ Text = $metaLine; Color = "DimGray" })
+            }
+        }
+
         return [PSCustomObject]@{
             Name       = "LAN Switch Discovery"
             Group      = "Beta"

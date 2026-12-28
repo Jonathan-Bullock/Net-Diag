@@ -1,4 +1,4 @@
-# NetDiag v17.8 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.9 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -190,15 +190,22 @@ $mainPanel = New-Object System.Windows.Forms.Panel
 $mainPanel.Dock = "Fill"
 $mainPanel.Size = New-Object System.Drawing.Size(604, 672)
 
-# Output RichTextBox (color-coded with Bold & Underline support)
+# Output RichTextBox (color-coded with Bold, Underline & clickable URL support)
 $outputBox = New-Object System.Windows.Forms.RichTextBox
 $outputBox.Location = New-Object System.Drawing.Point(10, 10)
 $outputBox.Size = New-Object System.Drawing.Size(584, 342)
 $outputBox.Multiline = $true
 $outputBox.ScrollBars = "Vertical"
 $outputBox.ReadOnly = $true
+$outputBox.DetectUrls = $true
 $outputBox.Anchor = "Top,Left,Right,Bottom"
 $outputBox.Font = $script:FontRegular
+$outputBox.Add_LinkClicked({
+    param($sender, $e)
+    if ($e -and $e.LinkText -match '^https?://') {
+        Open-NetDiagUrl -Url $e.LinkText
+    }
+})
 $mainPanel.Controls.Add($outputBox)
 
 # Progress bar
@@ -2173,75 +2180,213 @@ function Show-SiteConfigForm {
 
 function Show-CreditsDialog {
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text            = "About NetDiag"
-    $dlg.Size            = New-Object System.Drawing.Size(400, 235)
-    $dlg.FormBorderStyle = "FixedDialog"
-    $dlg.MaximizeBox     = $false
+    $dlg.Text            = "About NetDiag & Public Service Credits"
+    $dlg.Size            = New-Object System.Drawing.Size(800, 565)
+    $dlg.MinimumSize     = New-Object System.Drawing.Size(660, 440)
+    $dlg.FormBorderStyle = "Sizable"
+    $dlg.MaximizeBox     = $true
     $dlg.MinimizeBox     = $false
     $dlg.StartPosition   = "CenterParent"
+    if ($script:AppIcon) { $dlg.Icon = $script:AppIcon }
+
+    $fntTitle   = New-Object System.Drawing.Font("Segoe UI", 11.5, [System.Drawing.FontStyle]::Bold)
+    $fntSec     = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $fntHdr     = New-Object System.Drawing.Font("Segoe UI", 8.75, [System.Drawing.FontStyle]::Bold)
+    $fntCell    = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Regular)
+    $fntSvcBold = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
 
     $lblTitle = New-Object System.Windows.Forms.Label
     $lblTitle.Text     = "NetDiag v$($script:NetDiagVersion) (Multi-Threaded)"
-    $lblTitle.Font     = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
-    $lblTitle.Location = New-Object System.Drawing.Point(18, 16)
+    $lblTitle.Font     = $fntTitle
+    $lblTitle.Location = New-Object System.Drawing.Point(18, 14)
     $lblTitle.AutoSize = $true
     $dlg.Controls.Add($lblTitle)
 
     $lblDev = New-Object System.Windows.Forms.Label
-    $lblDev.Text     = "Developed by Jo-Labs"
-    $lblDev.Location = New-Object System.Drawing.Point(18, 46)
-    $lblDev.AutoSize = $true
+    $lblDev.Text      = "Developed by Jo-Labs"
+    $lblDev.ForeColor = [System.Drawing.Color]::DimGray
+    $lblDev.Location  = New-Object System.Drawing.Point(18, 40)
+    $lblDev.AutoSize  = $true
     $dlg.Controls.Add($lblDev)
 
     $lblWebPrefix = New-Object System.Windows.Forms.Label
     $lblWebPrefix.Text     = "Website:"
-    $lblWebPrefix.Location = New-Object System.Drawing.Point(18, 72)
+    $lblWebPrefix.Location = New-Object System.Drawing.Point(18, 64)
     $lblWebPrefix.AutoSize = $true
     $dlg.Controls.Add($lblWebPrefix)
 
     $lnkWeb = New-Object System.Windows.Forms.LinkLabel
     $lnkWeb.Text     = "https://jo-labs.net"
-    $lnkWeb.Location = New-Object System.Drawing.Point(78, 72)
+    $lnkWeb.Location = New-Object System.Drawing.Point(76, 64)
     $lnkWeb.AutoSize = $true
     $lnkWeb.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
     $dlg.Controls.Add($lnkWeb)
 
     $lblRepoPrefix = New-Object System.Windows.Forms.Label
     $lblRepoPrefix.Text     = "GitHub:"
-    $lblRepoPrefix.Location = New-Object System.Drawing.Point(18, 96)
+    $lblRepoPrefix.Location = New-Object System.Drawing.Point(240, 64)
     $lblRepoPrefix.AutoSize = $true
     $dlg.Controls.Add($lblRepoPrefix)
 
     $lnkRepo = New-Object System.Windows.Forms.LinkLabel
     $lnkRepo.Text     = "https://github.com/Jonathan-Bullock/Net-Diag"
-    $lnkRepo.Location = New-Object System.Drawing.Point(78, 96)
+    $lnkRepo.Location = New-Object System.Drawing.Point(290, 64)
     $lnkRepo.AutoSize = $true
     $lnkRepo.Add_LinkClicked({ Open-NetDiagUrl -Url "https://github.com/Jonathan-Bullock/Net-Diag" })
     $dlg.Controls.Add($lnkRepo)
 
-    $lblWanPrefix = New-Object System.Windows.Forms.Label
-    $lblWanPrefix.Text     = "WAN IP Resolution:"
-    $lblWanPrefix.Location = New-Object System.Drawing.Point(18, 126)
-    $lblWanPrefix.AutoSize = $true
-    $dlg.Controls.Add($lblWanPrefix)
+    $lblServices = New-Object System.Windows.Forms.Label
+    $lblServices.Text      = "Public Services & Diagnostic Endpoints:"
+    $lblServices.Font      = $fntSec
+    $lblServices.ForeColor = [System.Drawing.Color]::FromArgb(25, 45, 75)
+    $lblServices.Location  = New-Object System.Drawing.Point(18, 94)
+    $lblServices.AutoSize  = $true
+    $dlg.Controls.Add($lblServices)
 
-    $lnkIpInfo = New-Object System.Windows.Forms.LinkLabel
-    $lnkIpInfo.Text     = "https://ipinfo.io"
-    $lnkIpInfo.Location = New-Object System.Drawing.Point(132, 126)
-    $lnkIpInfo.AutoSize = $true
-    $lnkIpInfo.Add_LinkClicked({ Open-NetDiagUrl -Url "https://ipinfo.io" })
-    $dlg.Controls.Add($lnkIpInfo)
+    $dgv = New-Object System.Windows.Forms.DataGridView
+    $dgv.Location                    = New-Object System.Drawing.Point(18, 118)
+    $dgv.Size                        = New-Object System.Drawing.Size(748, 360)
+    $dgv.Anchor                      = "Top, Bottom, Left, Right"
+    $dgv.ReadOnly                    = $true
+    $dgv.AllowUserToAddRows          = $false
+    $dgv.AllowUserToDeleteRows       = $false
+    $dgv.AllowUserToResizeRows       = $false
+    $dgv.RowHeadersVisible           = $false
+    $dgv.SelectionMode               = [System.Windows.Forms.DataGridViewSelectionMode]::FullRowSelect
+    $dgv.MultiSelect                 = $false
+    $dgv.BorderStyle                 = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $dgv.BackgroundColor             = [System.Drawing.Color]::White
+    $dgv.GridColor                   = [System.Drawing.Color]::FromArgb(224, 229, 236)
+    $dgv.EnableHeadersVisualStyles   = $false
+    $dgv.ColumnHeadersHeightSizeMode = [System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode]::DisableResizing
+    $dgv.ColumnHeadersHeight         = 28
+    $dgv.ColumnHeadersBorderStyle    = [System.Windows.Forms.DataGridViewHeaderBorderStyle]::Single
+    $dgv.CellBorderStyle             = [System.Windows.Forms.DataGridViewCellBorderStyle]::SingleHorizontal
+    $dgv.AutoSizeRowsMode            = [System.Windows.Forms.DataGridViewAutoSizeRowsMode]::AllCells
+
+    $dgv.ColumnHeadersDefaultCellStyle.BackColor          = [System.Drawing.Color]::FromArgb(238, 243, 249)
+    $dgv.ColumnHeadersDefaultCellStyle.ForeColor          = [System.Drawing.Color]::FromArgb(25, 45, 75)
+    $dgv.ColumnHeadersDefaultCellStyle.Font               = $fntHdr
+    $dgv.ColumnHeadersDefaultCellStyle.Padding            = New-Object System.Windows.Forms.Padding(4, 0, 4, 0)
+    $dgv.DefaultCellStyle.Font                            = $fntCell
+    $dgv.DefaultCellStyle.ForeColor                       = [System.Drawing.Color]::FromArgb(30, 35, 42)
+    $dgv.DefaultCellStyle.Padding                         = New-Object System.Windows.Forms.Padding(5, 4, 5, 4)
+    $dgv.DefaultCellStyle.WrapMode                        = [System.Windows.Forms.DataGridViewTriState]::True
+    $dgv.DefaultCellStyle.SelectionBackColor              = [System.Drawing.Color]::FromArgb(232, 242, 254)
+    $dgv.DefaultCellStyle.SelectionForeColor              = [System.Drawing.Color]::FromArgb(20, 25, 35)
+    $dgv.AlternatingRowsDefaultCellStyle.BackColor        = [System.Drawing.Color]::FromArgb(248, 250, 253)
+
+    $colSvc = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colSvc.HeaderText            = "Service"
+    $colSvc.Width                 = 138
+    $colSvc.SortMode              = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+    $colSvc.DefaultCellStyle.Font = $fntSvcBold
+
+    $colUse = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colUse.HeaderText    = "Used In / Purpose"
+    $colUse.AutoSizeMode  = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::Fill
+    $colUse.MinimumWidth  = 185
+    $colUse.SortMode      = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colEp = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colEp.HeaderText = "Endpoints"
+    $colEp.Width      = 205
+    $colEp.SortMode   = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colUrl = New-Object System.Windows.Forms.DataGridViewLinkColumn
+    $colUrl.HeaderText                = "Website"
+    $colUrl.Width                     = 175
+    $colUrl.SortMode                  = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+    $colUrl.LinkColor                 = [System.Drawing.Color]::RoyalBlue
+    $colUrl.ActiveLinkColor           = [System.Drawing.Color]::DarkBlue
+    $colUrl.VisitedLinkColor          = [System.Drawing.Color]::RoyalBlue
+    $colUrl.TrackVisitedState         = $false
+    $colUrl.LinkBehavior              = [System.Windows.Forms.LinkBehavior]::AlwaysUnderline
+    $colUrl.UseColumnTextForLinkValue = $false
+
+    [void]$dgv.Columns.Add($colSvc)
+    [void]$dgv.Columns.Add($colUse)
+    [void]$dgv.Columns.Add($colEp)
+    [void]$dgv.Columns.Add($colUrl)
+
+    $publicServices = @(
+        @{ Service = "IPinfo";                  Purpose = "WAN IP, ISP, ASN & geo lookup (ISP Gateway, CGNAT, External Port Scan)";          Endpoints = "ipinfo.io/json";                                                        Label = "ipinfo.io";                 Url = "https://ipinfo.io" },
+        @{ Service = "Cloudflare";              Purpose = "Public DNS, External Ping, Latency/Jitter, Traceroute, Path MTU, STUN, HTTPS";     Endpoints = "1.1.1.1, cloudflare.com, stun.cloudflare.com:3478";                     Label = "cloudflare.com";            Url = "https://www.cloudflare.com" },
+        @{ Service = "Google";                  Purpose = "Public DNS, External Ping, Ports 80/443, HTTPS, VoIP STUN, Cloud Services";        Endpoints = "8.8.8.8, google.com, stun.l.google.com:19302";                          Label = "developers.google.com/dns"; Url = "https://developers.google.com/speed/public-dns" },
+        @{ Service = "Microsoft";               Purpose = "Captive Portal NCSI check, M365 Port 443, HTTPS, Cloud Services";                  Endpoints = "msftconnecttest.com, login.microsoftonline.com, microsoft.com, bing.com"; Label = "microsoft.com";             Url = "https://www.microsoft.com" },
+        @{ Service = "Quad9";                   Purpose = "Cloud Services Reachability DNS probe";                                            Endpoints = "9.9.9.9";                                                               Label = "quad9.net";                 Url = "https://www.quad9.net" },
+        @{ Service = "Cisco OpenDNS";           Purpose = "Cloud Services Reachability DNS probe";                                            Endpoints = "208.67.222.222";                                                        Label = "opendns.com";               Url = "https://www.opendns.com" },
+        @{ Service = "Linphone (Belledonne)";   Purpose = "Public VoIP SIP OPTIONS & SIPS TLS (5061) signaling test";                        Endpoints = "sip.linphone.org (_sip._udp / TCP 5061)";                               Label = "linphone.org";              Url = "https://www.linphone.org" },
+        @{ Service = "SIP2SIP (AG Projects)";   Purpose = "Public VoIP SIP OPTIONS signaling fallback";                                       Endpoints = "sip2sip.info (_sip._udp)";                                              Label = "sip2sip.info";              Url = "https://sip2sip.info" },
+        @{ Service = "iptel.org";               Purpose = "Public VoIP SIP OPTIONS signaling fallback";                                       Endpoints = "iptel.org (_sip._udp)";                                                 Label = "iptel.org";                 Url = "https://www.iptel.org" },
+        @{ Service = "BlackBerry VoIP STUN";    Purpose = "Public VoIP STUN NAT mapping fallback";                                            Endpoints = "stun.voip.blackberry.com:3478";                                         Label = "blackberry.com";            Url = "https://www.blackberry.com" },
+        @{ Service = "NTP Pool Project";        Purpose = "Cloud Services Reachability NTP endpoint probe";                                   Endpoints = "pool.ntp.org";                                                          Label = "ntppool.org";               Url = "https://www.ntppool.org" },
+        @{ Service = "GitHub";                  Purpose = "Cloud Services Reachability & NetDiag repository hosting";                         Endpoints = "github.com";                                                            Label = "github.com";                Url = "https://github.com" },
+        @{ Service = "Amazon";                  Purpose = "Cloud Services Reachability probe";                                                Endpoints = "amazon.com";                                                            Label = "amazon.com";                Url = "https://www.amazon.com" },
+        @{ Service = "Apple";                   Purpose = "Cloud Services Reachability probe";                                                Endpoints = "apple.com";                                                             Label = "apple.com";                 Url = "https://www.apple.com" },
+        @{ Service = "Wikipedia";               Purpose = "Cloud Services Reachability probe";                                                Endpoints = "wikipedia.org";                                                         Label = "wikipedia.org";             Url = "https://www.wikipedia.org" },
+        @{ Service = "Meta (Facebook)";         Purpose = "Cloud Services Reachability probe";                                                Endpoints = "facebook.com";                                                          Label = "facebook.com";              Url = "https://www.facebook.com" },
+        @{ Service = "X";                       Purpose = "Cloud Services Reachability probe";                                                Endpoints = "x.com";                                                                 Label = "x.com";                     Url = "https://x.com" }
+    )
+
+    foreach ($svc in $publicServices) {
+        $rowIdx = $dgv.Rows.Add($svc.Service, $svc.Purpose, $svc.Endpoints, $svc.Label)
+        $linkCell = $dgv.Rows[$rowIdx].Cells[3]
+        $linkCell.Tag         = $svc.Url
+        $linkCell.ToolTipText = "Open $($svc.Url)"
+    }
+
+    $dgv.Add_CellContentClick({
+        param($sender, $e)
+        if ($e.RowIndex -ge 0 -and $e.ColumnIndex -eq 3) {
+            $cell = $sender.Rows[$e.RowIndex].Cells[3]
+            $targetUrl = if ($cell.Tag) { [string]$cell.Tag } else { [string]$cell.Value }
+            if ($targetUrl -match '^https?://') {
+                Open-NetDiagUrl -Url $targetUrl
+            }
+        }
+    })
+    $dgv.Add_CellMouseEnter({
+        param($sender, $e)
+        if ($e.RowIndex -ge 0 -and $e.ColumnIndex -eq 3) {
+            $sender.Cursor = [System.Windows.Forms.Cursors]::Hand
+        } else {
+            $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+        }
+    })
+    $dgv.Add_CellMouseLeave({
+        param($sender, $e)
+        $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+    })
+    $dlg.Controls.Add($dgv)
+
+    $lblNote = New-Object System.Windows.Forms.Label
+    $lblNote.Text      = "Click any link in the Website column to open the provider's page in your browser."
+    $lblNote.ForeColor = [System.Drawing.Color]::DimGray
+    $lblNote.Location  = New-Object System.Drawing.Point(18, 492)
+    $lblNote.AutoSize  = $true
+    $lblNote.Anchor    = "Bottom, Left"
+    $dlg.Controls.Add($lblNote)
 
     $btnOk = New-Object System.Windows.Forms.Button
     $btnOk.Text         = "OK"
-    $btnOk.Location     = New-Object System.Drawing.Point(290, 158)
+    $btnOk.Location     = New-Object System.Drawing.Point(686, 486)
     $btnOk.Size         = New-Object System.Drawing.Size(80, 28)
+    $btnOk.Anchor       = "Bottom, Right"
     $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $dlg.AcceptButton   = $btnOk
     $dlg.Controls.Add($btnOk)
 
-    [void]$dlg.ShowDialog($form)
-    $dlg.Dispose()
+    $dlg.Add_Shown({ $dgv.ClearSelection() })
+
+    try {
+        [void]$dlg.ShowDialog($form)
+    } finally {
+        $dlg.Dispose()
+        foreach ($f in @($fntTitle, $fntSec, $fntHdr, $fntCell, $fntSvcBold)) {
+            try { if ($f) { $f.Dispose() } } catch { }
+        }
+    }
 }
 
 function Show-DonationsDialog {
