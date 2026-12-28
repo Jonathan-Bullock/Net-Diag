@@ -1,4 +1,4 @@
-# NetDiag v17.1 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.2 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external .json files required).
 
@@ -122,11 +122,59 @@ function Open-NetDiagUrl {
     }
 }
 
+#region EMBEDDED_ICON
+# Jo-Labs logo icon (sourced from https://jo-labs.net/assets/img/favicon.png; 16x16 & 32x32 BMP-DIB)
+$script:EmbeddedAppIconBase64 = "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"
+#endregion EMBEDDED_ICON
+
+function Get-NetDiagAppIcon {
+    # 1. When compiled to .exe via Build-NetDiag.ps1 -CompileExe, reuse the embedded .exe icon
+    try {
+        $procPath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        if ($procPath -and (Test-Path -Path $procPath)) {
+            $procName = [System.IO.Path]::GetFileName($procPath).ToLowerInvariant()
+            if ($procName -notin @("powershell.exe", "pwsh.exe", "powershell_ise.exe")) {
+                $extracted = [System.Drawing.Icon]::ExtractAssociatedIcon($procPath)
+                if ($extracted) { return $extracted }
+            }
+        }
+    } catch { }
+
+    # 2. When running modular src/ directly, load src/Assets/jo-labs.ico if present
+    try {
+        $localIco = Join-Path (Join-Path $script:SourceRoot "Assets") "jo-labs.ico"
+        if (Test-Path -Path $localIco) {
+            return (New-Object System.Drawing.Icon($localIco))
+        }
+    } catch { }
+
+    # 3. Fallback: decode embedded Jo-Labs icon (zero external files required)
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($script:EmbeddedAppIconBase64)) {
+            $bytes = [Convert]::FromBase64String($script:EmbeddedAppIconBase64)
+            $ms = New-Object System.IO.MemoryStream(,$bytes)
+            try {
+                $tmpIco = New-Object System.Drawing.Icon($ms)
+                $cloned = [System.Drawing.Icon]$tmpIco.Clone()
+                $tmpIco.Dispose()
+                return $cloned
+            } finally {
+                $ms.Dispose()
+            }
+        }
+    } catch { }
+
+    return $null
+}
+
+$script:AppIcon = Get-NetDiagAppIcon
+
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
 $form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.StartPosition = "CenterScreen"
+if ($script:AppIcon) { $form.Icon = $script:AppIcon }
 
 # Main left panel (fills available space left of the collapsible drawer)
 $mainPanel = New-Object System.Windows.Forms.Panel
@@ -425,11 +473,11 @@ $mainPanel.Controls.Add($diagramPanel)
 
 # Clickable website link in the lower right corner of the main panel
 $creditLink = New-Object System.Windows.Forms.LinkLabel
-$creditLink.Text = "jo-labs.tech"
+$creditLink.Text = "jo-labs.net"
 $creditLink.AutoSize = $true
 $creditLink.Location = New-Object System.Drawing.Point(515, 651)
 $creditLink.Anchor = "Bottom,Right"
-$creditLink.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.tech" })
+$creditLink.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
 $mainPanel.Controls.Add($creditLink)
 
 # ToolTip configuration
@@ -438,7 +486,7 @@ $toolTip.AutoPopDelay = 5000
 $toolTip.InitialDelay = 500
 $toolTip.ReshowDelay  = 500
 $toolTip.ShowAlways   = $true
-$toolTip.SetToolTip($creditLink, "Visit https://jo-labs.tech")
+$toolTip.SetToolTip($creditLink, "Visit https://jo-labs.net")
 $toolTip.SetToolTip($diagramPanel, "Live network path status (updates automatically as diagnostics run)")
 
 <#-----------------------------------------Unified Right-Side Live Status & Quick-Run Drawer----------------------------------------#>
@@ -648,6 +696,7 @@ function Show-IndividualTestsWindow {
     $pop.StartPosition   = "Manual"
     $pop.Location        = New-Object System.Drawing.Point(($form.Location.X + $form.Width + 8), $form.Location.Y)
     $pop.FormBorderStyle = "SizableToolWindow"
+    if ($script:AppIcon) { $pop.Icon = $script:AppIcon }
 
     $popTopBar = New-Object System.Windows.Forms.Panel
     $popTopBar.Dock    = "Top"
@@ -1872,10 +1921,10 @@ function Show-CreditsDialog {
     $dlg.Controls.Add($lblWebPrefix)
 
     $lnkWeb = New-Object System.Windows.Forms.LinkLabel
-    $lnkWeb.Text     = "https://jo-labs.tech"
+    $lnkWeb.Text     = "https://jo-labs.net"
     $lnkWeb.Location = New-Object System.Drawing.Point(78, 72)
     $lnkWeb.AutoSize = $true
-    $lnkWeb.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.tech" })
+    $lnkWeb.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
     $dlg.Controls.Add($lnkWeb)
 
     $lblRepoPrefix = New-Object System.Windows.Forms.Label
@@ -1932,11 +1981,11 @@ function Show-DonationsDialog {
     $dlg.Controls.Add($lblMsg)
 
     $lnkSite = New-Object System.Windows.Forms.LinkLabel
-    $lnkSite.Text     = "https://jo-labs.tech"
+    $lnkSite.Text     = "https://jo-labs.net"
     $lnkSite.Location = New-Object System.Drawing.Point(18, 60)
     $lnkSite.AutoSize = $true
     $lnkSite.Font     = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
-    $lnkSite.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.tech" })
+    $lnkSite.Add_LinkClicked({ Open-NetDiagUrl -Url "https://jo-labs.net" })
     $dlg.Controls.Add($lnkSite)
 
     $btnOk = New-Object System.Windows.Forms.Button
@@ -1986,7 +2035,7 @@ function Set-OutageMonitorEnabled {
         }
         if (-not $script:TrayIcon) {
             $script:TrayIcon         = New-Object System.Windows.Forms.NotifyIcon
-            $script:TrayIcon.Icon    = [System.Drawing.SystemIcons]::Information
+            $script:TrayIcon.Icon    = if ($script:AppIcon) { $script:AppIcon } else { [System.Drawing.SystemIcons]::Information }
             $script:TrayIcon.Text    = "NetDiag v$($script:NetDiagVersion) Outage Monitor"
             $script:TrayIcon.Visible = $true
             $script:TrayIcon.Add_BalloonTipClicked({
@@ -2415,6 +2464,7 @@ $form.Add_FormClosed({
     foreach ($fnt in @($script:FontRegular, $script:FontBold, $script:FontUnderline, $script:FontBoldUnderline, $script:DiagramTitleFont, $script:DiagramSubFont)) {
         try { if ($fnt) { $fnt.Dispose() } } catch { }
     }
+    try { if ($script:AppIcon) { $script:AppIcon.Dispose() } } catch { }
     Close-RunspacePool -Async:$wasRunning
 })
 

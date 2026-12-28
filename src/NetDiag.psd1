@@ -1,6 +1,6 @@
 @{
     RootModule        = 'NetDiag.psm1'
-    ModuleVersion     = '17.1.0'
+    ModuleVersion     = '17.2.0'
     GUID              = '9f7c8a2d-5e41-4c9b-b2c4-16a100001610'
     Author            = 'Jonathan Bullock (Jo-Labs)'
     CompanyName       = 'Jo-Labs'
