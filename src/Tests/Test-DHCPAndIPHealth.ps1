@@ -217,7 +217,7 @@ function Invoke-DHCPAndIPHealthTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP & IP Health"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         HasWarning = $hasWarning
         Skipped    = $false

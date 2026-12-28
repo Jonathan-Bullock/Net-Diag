@@ -168,7 +168,7 @@ function Invoke-DHCPRenewConsistencyTest {
             $sw.Stop()
             return [PSCustomObject]@{
                 Name       = "DHCP Renew Consistency"
-                Group      = "Physical Link"
+                Group      = "Data Link"
                 Passed     = $false
                 Skipped    = $true
                 DurationMs = [int]$sw.ElapsedMilliseconds
@@ -238,7 +238,7 @@ function Invoke-DHCPRenewConsistencyTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP Renew Consistency"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds

@@ -1,4 +1,4 @@
-# NetDiag v17.13 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.14 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -281,7 +281,7 @@ $script:DiagramNodeCmdStates = @{
 }
 $script:HoveredDiagramNode = $null
 $script:DiagramNodeTooltips = @{
-    PC      = "Click to re-test This PC (Physical Link & DHCP Health)"
+    PC      = "Click to re-test This PC (Data Link & DHCP Health)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
     ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
@@ -679,7 +679,7 @@ function Populate-LiveStatusButtons {
     $btnWidth    = $RowWidth - 126
     $statusLeft  = $btnWidth + 4
     $timeLeft    = $statusLeft + 70
-    $groups      = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+    $groups      = @("Data Link", "GateWay", "DNS", "External", "Advanced")
 
     foreach ($grpName in $groups) {
         $items = @($script:TestRegistry | Where-Object { $_.IncludeInIndividual -and $_.Group -eq $grpName })
@@ -1271,7 +1271,7 @@ function Complete-DiagnosticRun {
 
     if ($script:RunState.ShowSummaryDialog) {
         $summary    = "`r`n=== Test Summary (Completed in ${elapsedSec}s) ===`r`n"
-        $groupOrder = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+        $groupOrder = @("Data Link", "GateWay", "DNS", "External", "Advanced")
         foreach ($grp in $groupOrder) {
             $grpResults = @($script:RunState.Results | Where-Object { $_.Group -eq $grp })
             if ($grpResults.Count -gt 0) {
@@ -1474,12 +1474,12 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     $tasks = @(
-        @{ Name = "Physical Link";    Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
-        @{ Name = "DHCP & IP Health"; Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" }
+        @{ Name = "Data Link";    Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
+        @{ Name = "DHCP & IP Health"; Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" }
     )
     Start-DiagnosticRun `
-        -RunTitle "Physical Link & DHCP Tests" `
-        -HeaderText "=== Running Physical Link & DHCP Tests (Parallel) ===" `
+        -RunTitle "Data Link & DHCP Tests" `
+        -HeaderText "=== Running Data Link & DHCP Tests (Parallel) ===" `
         -Phases @(,$tasks) `
         -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
         -TotalTaskCount $tasks.Count `
@@ -1502,7 +1502,7 @@ function Start-DNSRun {
 }
 
 function Start-GateWayRun {
-    $p1 = @(@{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" })
+    $p1 = @(@{ Name = "Data Link"; Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" })
     $p2 = @(
         @{ Name = "Local Gateway Ping";    Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest" },
         @{ Name = "ISP Gateway Ping";      Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
@@ -1899,7 +1899,7 @@ function Show-DHCPRenewStabilityDialog {
 
     $task = @{
         Name       = "DHCP Renew Consistency"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Command    = "Invoke-DHCPRenewConsistencyTest"
         Parameters = @{ Cycles = $cycles }
     }
@@ -3520,9 +3520,9 @@ $form.Controls.Add($menuStrip)
 
 <#-----------------------------------------Main Buttons----------------------------------------#>
 $tests = @(
-    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static overrides." },
+    @{ Name = "Data Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static overrides." },
     @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface DNS, local/AD DNS (with loopback & hosts checks), and fast public DNS resolution." },
-    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and 3-pass parallel PathPing." },
+    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks data link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and 3-pass parallel PathPing." },
     @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, ports (80/443/53/M365), HTTP/captive portal/proxy/VPN, and 15 cloud services." }
 )
 
