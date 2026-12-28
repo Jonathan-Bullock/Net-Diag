@@ -1,4 +1,4 @@
-﻿# NetDiag v17.11 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.12 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -476,7 +476,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.11"
+$script:NetDiagVersion = "17.12"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -818,7 +818,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.11")
+    param([string]$Version = "17.12")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -837,7 +837,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.11")
+    param([string]$Version = "17.12")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -914,7 +914,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.11",
+        [string]$Version = "17.12",
         [string]$ScriptRoot = $null
     )
 
@@ -955,7 +955,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.11",
+        [string]$Version = "17.12",
         [string]$SourceExePath = $null
     )
 
@@ -1425,6 +1425,55 @@ function Save-NetDiagSiteConfig {
         Set-Content -Path $targetPath -Value '"Name","Host","Port"' -Encoding UTF8
     }
     return $targetPath
+}
+
+function Add-NetDiagSiteTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$HostAddress,
+        [int]$Port = 0,
+        [string]$ConfigPath = $null
+    )
+
+    $cleanHost = $HostAddress.Trim()
+    $cleanName = if (-not [string]::IsNullOrWhiteSpace($Name)) { $Name.Trim() } else { $cleanHost }
+    $cleanPort = if ($Port -ge 0 -and $Port -le 65535) { [int]$Port } else { 0 }
+
+    $resolved   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    $targetPath = if ($resolved) { $resolved } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.csv" }
+
+    $existingTargets = New-Object System.Collections.ArrayList
+    if ($targetPath -and (Test-Path -Path $targetPath)) {
+        foreach ($row in @(Import-NetDiagSiteCsv -CsvPath $targetPath)) {
+            [void]$existingTargets.Add($row)
+        }
+    }
+
+    $already = @($existingTargets | Where-Object {
+        $_.Host -and ($_.Host.ToString().Trim().ToLowerInvariant() -eq $cleanHost.ToLowerInvariant()) -and ([int]$_.Port -eq $cleanPort)
+    })
+    if ($already.Count -gt 0) {
+        return [PSCustomObject]@{
+            Added         = $false
+            AlreadyExists = $true
+            Path          = $targetPath
+            TotalCount    = $existingTargets.Count
+        }
+    }
+
+    [void]$existingTargets.Add([PSCustomObject]@{
+        Name = $cleanName
+        Host = $cleanHost
+        Port = $cleanPort
+    })
+
+    $savedPath = Save-NetDiagSiteConfig -CustomTargets $existingTargets.ToArray() -ConfigPath $targetPath
+    return [PSCustomObject]@{
+        Added         = $true
+        AlreadyExists = $false
+        Path          = $savedPath
+        TotalCount    = $existingTargets.Count
+    }
 }
 
 function Initialize-NetDiagSiteConfigFile {
@@ -3118,7 +3167,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.11"
+            $req.UserAgent = "NetDiag/17.12"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3612,7 +3661,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.11`r`n" +
+                "User-Agent: NetDiag/17.12`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -5729,6 +5778,7 @@ $script:SharedFunctionNames = @(
     "Get-NetDiagSiteConfig",
     "Get-DiscoveredSiteTargets",
     "Save-NetDiagSiteConfig",
+    "Add-NetDiagSiteTarget",
     "Get-StaticNetworkAdapters",
     "Invoke-DHCPRenewConsistencyTest"
 ) + @($script:TestRegistry | ForEach-Object { $_.Command } | Select-Object -Unique)
@@ -6966,6 +7016,23 @@ function Complete-DiagnosticRun {
     } else {
         Update-Progress -Value 100 -StatusText "$($script:RunState.RunTitle) Complete in ${elapsedSec}s (Threads: $($script:MaxThreads))"
     }
+
+    # For Beta network discovery tests, show an interactive table with clickable Web UI links and per-device "+ Add to CSV" buttons
+    $discResults = @($script:RunState.Results | Where-Object {
+        $_ -and ($_.Name -eq "LAN Switch Discovery" -or $_.Name -eq "Switch Discovery (LLDP/CDP)") -and $_.Data -and @($_.Data).Count -gt 0
+    })
+    if ($discResults.Count -gt 0) {
+        $allDiscDevices = New-Object System.Collections.ArrayList
+        foreach ($dr in $discResults) {
+            foreach ($item in @(ConvertTo-DiscoveredDeviceList -TestName $dr.Name -RawData $dr.Data)) {
+                [void]$allDiscDevices.Add($item)
+            }
+        }
+        if ($allDiscDevices.Count -gt 0) {
+            $dlgTitle = if ($discResults.Count -eq 1) { $discResults[0].Name } else { "Discovered Network Devices" }
+            Show-DiscoveredDevicesDialog -Title $dlgTitle -Devices $allDiscDevices.ToArray()
+        }
+    }
 }
 
 $script:UiTimer.Add_Tick({
@@ -7571,7 +7638,8 @@ function Show-DHCPRenewStabilityDialog {
 }
 
 function Show-SiteConfigForm {
-    $siteCfg     = Get-NetDiagSiteConfig
+    param([string]$ConfigPath = $null)
+    $siteCfg     = Get-NetDiagSiteConfig -ConfigPath $ConfigPath
     $usingAuto   = $false
     $activeCsv   = $siteCfg.ConfigPath
     $targets     = @()
@@ -7939,6 +8007,436 @@ function Show-SiteConfigForm {
             -QueuedCommands @("Invoke-SiteTargetsTest") `
             -TotalTaskCount 1 `
             -UseSharedContext $false
+    }
+}
+
+function ConvertTo-DiscoveredDeviceList {
+    param(
+        [string]$TestName,
+        [object[]]$RawData
+    )
+
+    $list = New-Object System.Collections.ArrayList
+    if (-not $RawData -or $RawData.Count -eq 0) { return $list.ToArray() }
+
+    if ($TestName -eq "LAN Switch Discovery") {
+        foreach ($r in $RawData) {
+            if (-not $r -or -not $r.IP) { continue }
+            $portStr = if ($r.Ports) { "$($r.Ports)" } else { "-" }
+            $portList = @($portStr -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+            $prefPort = 0
+            if ($portList -contains 443)     { $prefPort = 443 }
+            elseif ($portList -contains 80)  { $prefPort = 80 }
+            elseif ($portList -contains 22)  { $prefPort = 22 }
+
+            $cleanType = if ($r.Type) { ("$($r.Type)" -replace '\s*\(Est\.\)', '').Trim() } else { "Network Device" }
+            $vendorStr = if ($r.Vendor) { "$($r.Vendor)".Trim() } else { "" }
+            $nameStr   = if ($r.Name -and "$($r.Name)" -ne "-") { "$($r.Name)".Trim() } else { "" }
+
+            $label = if ($nameStr) {
+                $nameStr
+            } elseif ($vendorStr) {
+                "$vendorStr $cleanType"
+            } else {
+                "$($r.IP)"
+            }
+
+            $detailParts = New-Object System.Collections.ArrayList
+            if ($nameStr)                             { [void]$detailParts.Add("Host: $nameStr") }
+            if ($r.MAC)                               { [void]$detailParts.Add("MAC: $($r.MAC)") }
+            if ($r.Details -and "$($r.Details)" -ne "-") { [void]$detailParts.Add("$($r.Details)") }
+
+            $webUrl = ""
+            if ($r.PSObject.Properties["WebUI"] -and $r.WebUI) {
+                $webUrl = "$($r.WebUI)"
+            } elseif ($portList -contains 443) {
+                $webUrl = "https://$($r.IP)"
+            } elseif ($portList -contains 80) {
+                $webUrl = "http://$($r.IP)"
+            }
+
+            [void]$list.Add([PSCustomObject]@{
+                IP            = "$($r.IP)"
+                WebUI         = $webUrl
+                Type          = if ($r.Type) { "$($r.Type)" } else { "Network Device" }
+                Vendor        = if ($vendorStr) { $vendorStr } else { "-" }
+                Label         = $label
+                Details       = if ($detailParts.Count -gt 0) { ($detailParts -join " | ") } else { "-" }
+                Ports         = $portStr
+                PreferredPort = $prefPort
+            })
+        }
+    } elseif ($TestName -eq "Switch Discovery (LLDP/CDP)") {
+        foreach ($n in $RawData) {
+            if (-not $n) { continue }
+            $proto  = if ($n.Protocol) { "$($n.Protocol)" } else { "LLDP" }
+            $sysNm  = if ($n.SystemName) { "$($n.SystemName)".Trim() } else { "" }
+            $mfg    = if ($n.Manufacturer) { "$($n.Manufacturer)".Trim() } else { "" }
+            $model  = if ($n.Model) { "$($n.Model)".Trim() } else { "" }
+            $caps   = if ($n.Capabilities) { "$($n.Capabilities)".Trim() } else { "Switch" }
+            $portId = if ($n.PortId) { "Port $($n.PortId)" } else { "-" }
+
+            $detailParts = New-Object System.Collections.ArrayList
+            if ($sysNm)       { [void]$detailParts.Add("Switch: $sysNm") }
+            if ($model)       { [void]$detailParts.Add("Model: $model") }
+            if ($n.NativeVlan){ [void]$detailParts.Add("VLAN: $($n.NativeVlan)") }
+            if ($n.VoiceVlan) { [void]$detailParts.Add("Voice: $($n.VoiceVlan)") }
+            if ($n.PoeInfo)   { [void]$detailParts.Add("PoE: $($n.PoeInfo)") }
+            if ($n.ChassisId) { [void]$detailParts.Add("Chassis: $($n.ChassisId)") }
+
+            $label = if ($sysNm) { $sysNm } elseif ($model) { $model } else { "$proto Switch" }
+            $ips = @()
+            if ($n.ManagementIPs -and @($n.ManagementIPs).Count -gt 0) {
+                $ips = @($n.ManagementIPs | Where-Object { -not [string]::IsNullOrWhiteSpace("$_") })
+            }
+            if ($ips.Count -eq 0) { $ips = @("") }
+
+            foreach ($mgmtIp in $ips) {
+                [void]$list.Add([PSCustomObject]@{
+                    IP            = "$mgmtIp"
+                    WebUI         = ""
+                    Type          = "$proto ($caps)"
+                    Vendor        = if ($mfg) { $mfg } elseif ($model) { $model } else { $proto }
+                    Label         = $label
+                    Details       = if ($detailParts.Count -gt 0) { ($detailParts -join " | ") } else { "-" }
+                    Ports         = $portId
+                    PreferredPort = 0
+                })
+            }
+        }
+    }
+
+    return $list.ToArray()
+}
+
+function Show-DiscoveredDevicesDialog {
+    param(
+        [string]$Title = "Discovered Network Devices",
+        [object[]]$Devices = @()
+    )
+
+    if (-not $Devices -or $Devices.Count -eq 0) { return }
+
+    # Read-only lookup of existing Site Devices CSV (never creates a file until the user clicks "+ Add to CSV")
+    $existingCfg = Get-NetDiagSiteConfig
+    $dlgState = @{
+        CsvPath        = if ($existingCfg.Exists -and $existingCfg.ConfigPath) { $existingCfg.ConfigPath } else { $null }
+        CsvExists      = [bool]$existingCfg.Exists
+        ExistingHosts  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        OpenSiteConfig = $false
+    }
+    if ($existingCfg.Exists -and $existingCfg.CustomTargets) {
+        foreach ($et in $existingCfg.CustomTargets) {
+            if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+        }
+    }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = "$Title - Discovered Devices ($($Devices.Count))"
+    $dlg.Size            = New-Object System.Drawing.Size(880, 485)
+    $dlg.MinimumSize     = New-Object System.Drawing.Size(690, 385)
+    $dlg.FormBorderStyle = "Sizable"
+    $dlg.MaximizeBox     = $true
+    $dlg.MinimizeBox     = $false
+    $dlg.StartPosition   = "CenterParent"
+    if ($script:AppIcon) { $dlg.Icon = $script:AppIcon }
+
+    $fntTitle = New-Object System.Drawing.Font("Segoe UI", 10.5, [System.Drawing.FontStyle]::Bold)
+    $fntHdr   = New-Object System.Drawing.Font("Segoe UI", 8.75, [System.Drawing.FontStyle]::Bold)
+    $fntCell  = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Regular)
+    $fntBtn   = New-Object System.Drawing.Font("Segoe UI", 8.25, [System.Drawing.FontStyle]::Bold)
+
+    $lblHeading = New-Object System.Windows.Forms.Label
+    $lblHeading.Text     = "$Title - $($Devices.Count) Device(s) Found"
+    $lblHeading.Font     = $fntTitle
+    $lblHeading.Location = New-Object System.Drawing.Point(16, 12)
+    $lblHeading.AutoSize = $true
+    $dlg.Controls.Add($lblHeading)
+
+    $lblCsvPath = New-Object System.Windows.Forms.Label
+    $lblCsvPath.Location  = New-Object System.Drawing.Point(16, 38)
+    $lblCsvPath.Size      = New-Object System.Drawing.Size(720, 20)
+    $lblCsvPath.Anchor    = "Top,Left,Right"
+    $lblCsvPath.ForeColor = [System.Drawing.Color]::DimGray
+    $lblCsvPath.Text      = if ($dlgState.CsvPath) {
+        "Target Site CSV: $($dlgState.CsvPath)"
+    } else {
+        "Target Site CSV: (Default netdiag-site.csv - created only when you click '+ Add to CSV')"
+    }
+    $dlg.Controls.Add($lblCsvPath)
+
+    $btnChooseCsv = New-Object System.Windows.Forms.Button
+    $btnChooseCsv.Text     = "Choose CSV..."
+    $btnChooseCsv.Location = New-Object System.Drawing.Point(748, 32)
+    $btnChooseCsv.Size     = New-Object System.Drawing.Size(100, 26)
+    $btnChooseCsv.Anchor   = "Top,Right"
+    $dlg.Controls.Add($btnChooseCsv)
+
+    $dgv = New-Object System.Windows.Forms.DataGridView
+    $dgv.Location                    = New-Object System.Drawing.Point(16, 66)
+    $dgv.Size                        = New-Object System.Drawing.Size(832, 330)
+    $dgv.Anchor                      = "Top,Bottom,Left,Right"
+    $dgv.ReadOnly                    = $true
+    $dgv.AllowUserToAddRows          = $false
+    $dgv.AllowUserToDeleteRows       = $false
+    $dgv.AllowUserToResizeRows       = $false
+    $dgv.RowHeadersVisible           = $false
+    $dgv.SelectionMode               = [System.Windows.Forms.DataGridViewSelectionMode]::FullRowSelect
+    $dgv.MultiSelect                 = $false
+    $dgv.BorderStyle                 = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $dgv.BackgroundColor             = [System.Drawing.Color]::White
+    $dgv.GridColor                   = [System.Drawing.Color]::FromArgb(224, 229, 236)
+    $dgv.EnableHeadersVisualStyles   = $false
+    $dgv.ColumnHeadersHeightSizeMode = [System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode]::DisableResizing
+    $dgv.ColumnHeadersHeight         = 28
+    $dgv.ColumnHeadersBorderStyle    = [System.Windows.Forms.DataGridViewHeaderBorderStyle]::Single
+    $dgv.CellBorderStyle             = [System.Windows.Forms.DataGridViewCellBorderStyle]::SingleHorizontal
+    $dgv.AutoSizeRowsMode            = [System.Windows.Forms.DataGridViewAutoSizeRowsMode]::AllCells
+
+    $dgv.ColumnHeadersDefaultCellStyle.BackColor     = [System.Drawing.Color]::FromArgb(238, 243, 249)
+    $dgv.ColumnHeadersDefaultCellStyle.ForeColor     = [System.Drawing.Color]::FromArgb(25, 45, 75)
+    $dgv.ColumnHeadersDefaultCellStyle.Font          = $fntHdr
+    $dgv.ColumnHeadersDefaultCellStyle.Padding       = New-Object System.Windows.Forms.Padding(4, 0, 4, 0)
+    $dgv.DefaultCellStyle.Font                       = $fntCell
+    $dgv.DefaultCellStyle.ForeColor                  = [System.Drawing.Color]::FromArgb(30, 35, 42)
+    $dgv.DefaultCellStyle.Padding                    = New-Object System.Windows.Forms.Padding(5, 4, 5, 4)
+    $dgv.DefaultCellStyle.WrapMode                   = [System.Windows.Forms.DataGridViewTriState]::True
+    $dgv.DefaultCellStyle.SelectionBackColor         = [System.Drawing.Color]::FromArgb(232, 242, 254)
+    $dgv.DefaultCellStyle.SelectionForeColor         = [System.Drawing.Color]::FromArgb(20, 25, 35)
+    $dgv.AlternatingRowsDefaultCellStyle.BackColor   = [System.Drawing.Color]::FromArgb(248, 250, 253)
+
+    $colIp = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colIp.HeaderText = "IP / Web UI"
+    $colIp.Width      = 168
+    $colIp.SortMode   = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colType = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colType.HeaderText = "Type"
+    $colType.Width      = 140
+    $colType.SortMode   = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colVendor = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colVendor.HeaderText = "Vendor"
+    $colVendor.Width      = 100
+    $colVendor.SortMode   = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colDetails = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colDetails.HeaderText   = "Name / Details"
+    $colDetails.AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::Fill
+    $colDetails.MinimumWidth = 165
+    $colDetails.SortMode     = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colPorts = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $colPorts.HeaderText = "Ports"
+    $colPorts.Width      = 84
+    $colPorts.SortMode   = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+
+    $colAdd = New-Object System.Windows.Forms.DataGridViewButtonColumn
+    $colAdd.HeaderText                  = "Site CSV"
+    $colAdd.Width                       = 114
+    $colAdd.SortMode                    = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+    $colAdd.UseColumnTextForButtonValue = $false
+    $colAdd.FlatStyle                   = [System.Windows.Forms.FlatStyle]::Standard
+    $colAdd.DefaultCellStyle.Font       = $fntBtn
+    $colAdd.DefaultCellStyle.Alignment  = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleCenter
+
+    [void]$dgv.Columns.Add($colIp)
+    [void]$dgv.Columns.Add($colType)
+    [void]$dgv.Columns.Add($colVendor)
+    [void]$dgv.Columns.Add($colDetails)
+    [void]$dgv.Columns.Add($colPorts)
+    [void]$dgv.Columns.Add($colAdd)
+
+    $refreshButtonLabels = {
+        foreach ($row in $dgv.Rows) {
+            $dev = $row.Tag
+            if (-not $dev) { continue }
+            $btnCell = $row.Cells[5]
+            if ([string]::IsNullOrWhiteSpace($dev.IP)) {
+                $btnCell.Value = "No IP"
+                $btnCell.Style.ForeColor = [System.Drawing.Color]::DimGray
+            } elseif ($dlgState.ExistingHosts.Contains($dev.IP)) {
+                $btnCell.Value = "In CSV"
+                $btnCell.Style.ForeColor = [System.Drawing.Color]::ForestGreen
+            } else {
+                $btnCell.Value = "+ Add to CSV"
+                $btnCell.Style.ForeColor = [System.Drawing.Color]::FromArgb(20, 75, 150)
+            }
+        }
+    }
+
+    foreach ($dev in $Devices) {
+        $ipDisplay = if (-not [string]::IsNullOrWhiteSpace($dev.WebUI)) {
+            $dev.WebUI
+        } elseif (-not [string]::IsNullOrWhiteSpace($dev.IP)) {
+            $dev.IP
+        } else {
+            "(No Management IP)"
+        }
+
+        $rowIdx = $dgv.Rows.Add($ipDisplay, $dev.Type, $dev.Vendor, $dev.Details, $dev.Ports, "+ Add to CSV")
+        $rowObj = $dgv.Rows[$rowIdx]
+        $rowObj.Tag = $dev
+
+        # Upgrade IP cell to a clickable link when port 443 or 80 is open
+        if (-not [string]::IsNullOrWhiteSpace($dev.WebUI)) {
+            $linkCell = New-Object System.Windows.Forms.DataGridViewLinkCell
+            $linkCell.Value             = $dev.WebUI
+            $linkCell.Tag               = $dev.WebUI
+            $linkCell.LinkColor         = [System.Drawing.Color]::RoyalBlue
+            $linkCell.ActiveLinkColor   = [System.Drawing.Color]::DarkBlue
+            $linkCell.VisitedLinkColor  = [System.Drawing.Color]::RoyalBlue
+            $linkCell.TrackVisitedState = $false
+            $linkCell.LinkBehavior      = [System.Windows.Forms.LinkBehavior]::AlwaysUnderline
+            $linkCell.ToolTipText       = "Open $($dev.WebUI) in your browser"
+            $rowObj.Cells[0] = $linkCell
+        }
+    }
+    & $refreshButtonLabels
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text      = "Click '+ Add to CSV' next to any device to add it to your Site Devices CSV list (or click any http/https IP to open its web UI)."
+    $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
+    $lblStatus.Location  = New-Object System.Drawing.Point(16, 412)
+    $lblStatus.Size      = New-Object System.Drawing.Size(580, 22)
+    $lblStatus.Anchor    = "Bottom,Left,Right"
+    $dlg.Controls.Add($lblStatus)
+
+    $btnChooseCsv.Add_Click({
+        $sfd = New-Object System.Windows.Forms.SaveFileDialog
+        $sfd.Title           = "Select or Create Target Site Devices CSV"
+        $sfd.Filter          = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
+        $sfd.OverwritePrompt = $false
+        $sfd.FileName        = if ($dlgState.CsvPath) { [System.IO.Path]::GetFileName($dlgState.CsvPath) } else { "netdiag-site.csv" }
+        if ($dlgState.CsvPath -and (Test-Path -Path (Split-Path -Path $dlgState.CsvPath -Parent))) {
+            $sfd.InitialDirectory = Split-Path -Path $dlgState.CsvPath -Parent
+        }
+        if ($sfd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $dlgState.CsvPath   = $sfd.FileName
+            $dlgState.CsvExists = (Test-Path -Path $sfd.FileName)
+            $dlgState.ExistingHosts.Clear()
+            if ($dlgState.CsvExists) {
+                try {
+                    foreach ($et in @(Import-NetDiagSiteCsv -CsvPath $sfd.FileName)) {
+                        if ($et -and $et.Host) { [void]$dlgState.ExistingHosts.Add($et.Host.ToString().Trim()) }
+                    }
+                } catch { }
+            }
+            $lblCsvPath.Text = "Target Site CSV: $($dlgState.CsvPath)"
+            & $refreshButtonLabels
+        }
+        $sfd.Dispose()
+    })
+
+    $dgv.Add_CellContentClick({
+        param($sender, $e)
+        if ($e.RowIndex -lt 0) { return }
+
+        # Clickable IP / Web UI link (Column 0)
+        if ($e.ColumnIndex -eq 0) {
+            $cell = $sender.Rows[$e.RowIndex].Cells[0]
+            if ($cell -is [System.Windows.Forms.DataGridViewLinkCell]) {
+                $targetUrl = if ($cell.Tag) { [string]$cell.Tag } else { [string]$cell.Value }
+                if ($targetUrl -match '^https?://') {
+                    Open-NetDiagUrl -Url $targetUrl
+                }
+            }
+            return
+        }
+
+        # "+ Add to CSV" button (Column 5)
+        if ($e.ColumnIndex -eq 5) {
+            $row = $sender.Rows[$e.RowIndex]
+            $dev = $row.Tag
+            if (-not $dev -or [string]::IsNullOrWhiteSpace($dev.IP)) {
+                $lblStatus.ForeColor = [System.Drawing.Color]::DarkOrange
+                $lblStatus.Text      = "Cannot add device: no Management IP was advertised."
+                return
+            }
+            try {
+                $res = Add-NetDiagSiteTarget -Name $dev.Label -HostAddress $dev.IP -Port ([int]$dev.PreferredPort) -ConfigPath $dlgState.CsvPath
+                $dlgState.CsvPath   = $res.Path
+                $dlgState.CsvExists = $true
+                [void]$dlgState.ExistingHosts.Add($dev.IP)
+                $lblCsvPath.Text = "Target Site CSV: $($res.Path)"
+
+                $btnCell = $row.Cells[5]
+                if ($res.Added) {
+                    $btnCell.Value = "Added"
+                    $btnCell.Style.ForeColor = [System.Drawing.Color]::ForestGreen
+                    $portInfo = if ([int]$dev.PreferredPort -gt 0) { ":$($dev.PreferredPort)" } else { " (ICMP)" }
+                    $lblStatus.ForeColor = [System.Drawing.Color]::ForestGreen
+                    $lblStatus.Text      = "Added '$($dev.Label)' ($($dev.IP)$portInfo) to $($res.Path)"
+                    Write-OutputBox "Added '$($dev.Label)' ($($dev.IP)$portInfo) to Site Devices CSV: $($res.Path)" "Blue"
+                } else {
+                    $btnCell.Value = "In CSV"
+                    $btnCell.Style.ForeColor = [System.Drawing.Color]::ForestGreen
+                    $lblStatus.ForeColor = [System.Drawing.Color]::DarkSlateBlue
+                    $lblStatus.Text      = "'$($dev.IP)' is already in $($res.Path)"
+                }
+            } catch {
+                $lblStatus.ForeColor = [System.Drawing.Color]::Red
+                $lblStatus.Text      = "Failed to update CSV: $($_.Exception.Message)"
+                [System.Windows.Forms.MessageBox]::Show("Could not add device to CSV: $($_.Exception.Message)", "Site Devices CSV")
+            }
+        }
+    })
+    $dgv.Add_CellMouseEnter({
+        param($sender, $e)
+        if ($e.RowIndex -ge 0) {
+            if ($e.ColumnIndex -eq 5) {
+                $dev = $sender.Rows[$e.RowIndex].Tag
+                if ($dev -and -not [string]::IsNullOrWhiteSpace($dev.IP)) {
+                    $sender.Cursor = [System.Windows.Forms.Cursors]::Hand
+                    return
+                }
+            } elseif ($e.ColumnIndex -eq 0 -and ($sender.Rows[$e.RowIndex].Cells[0] -is [System.Windows.Forms.DataGridViewLinkCell])) {
+                $sender.Cursor = [System.Windows.Forms.Cursors]::Hand
+                return
+            }
+        }
+        $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+    })
+    $dgv.Add_CellMouseLeave({
+        param($sender, $e)
+        $sender.Cursor = [System.Windows.Forms.Cursors]::Default
+    })
+    $dlg.Controls.Add($dgv)
+
+    $btnOpenSite = New-Object System.Windows.Forms.Button
+    $btnOpenSite.Text     = "Open Site Devices..."
+    $btnOpenSite.Location = New-Object System.Drawing.Point(616, 406)
+    $btnOpenSite.Size     = New-Object System.Drawing.Size(140, 28)
+    $btnOpenSite.Anchor   = "Bottom,Right"
+    $btnOpenSite.Add_Click({
+        $dlgState.OpenSiteConfig = $true
+        $dlg.Close()
+    })
+    $dlg.Controls.Add($btnOpenSite)
+
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text         = "Close"
+    $btnClose.Location     = New-Object System.Drawing.Point(764, 406)
+    $btnClose.Size         = New-Object System.Drawing.Size(84, 28)
+    $btnClose.Anchor       = "Bottom,Right"
+    $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.AcceptButton      = $btnClose
+    $dlg.CancelButton      = $btnClose
+    $dlg.Controls.Add($btnClose)
+
+    $dlg.Add_Shown({ $dgv.ClearSelection() })
+
+    try {
+        [void]$dlg.ShowDialog($form)
+    } finally {
+        $dlg.Dispose()
+        foreach ($f in @($fntTitle, $fntHdr, $fntCell, $fntBtn)) {
+            try { if ($f) { $f.Dispose() } } catch { }
+        }
+    }
+
+    if ($dlgState.OpenSiteConfig) {
+        Show-SiteConfigForm -ConfigPath $dlgState.CsvPath
     }
 }
 

@@ -343,6 +343,55 @@ function Save-NetDiagSiteConfig {
     return $targetPath
 }
 
+function Add-NetDiagSiteTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$HostAddress,
+        [int]$Port = 0,
+        [string]$ConfigPath = $null
+    )
+
+    $cleanHost = $HostAddress.Trim()
+    $cleanName = if (-not [string]::IsNullOrWhiteSpace($Name)) { $Name.Trim() } else { $cleanHost }
+    $cleanPort = if ($Port -ge 0 -and $Port -le 65535) { [int]$Port } else { 0 }
+
+    $resolved   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
+    $targetPath = if ($resolved) { $resolved } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.csv" }
+
+    $existingTargets = New-Object System.Collections.ArrayList
+    if ($targetPath -and (Test-Path -Path $targetPath)) {
+        foreach ($row in @(Import-NetDiagSiteCsv -CsvPath $targetPath)) {
+            [void]$existingTargets.Add($row)
+        }
+    }
+
+    $already = @($existingTargets | Where-Object {
+        $_.Host -and ($_.Host.ToString().Trim().ToLowerInvariant() -eq $cleanHost.ToLowerInvariant()) -and ([int]$_.Port -eq $cleanPort)
+    })
+    if ($already.Count -gt 0) {
+        return [PSCustomObject]@{
+            Added         = $false
+            AlreadyExists = $true
+            Path          = $targetPath
+            TotalCount    = $existingTargets.Count
+        }
+    }
+
+    [void]$existingTargets.Add([PSCustomObject]@{
+        Name = $cleanName
+        Host = $cleanHost
+        Port = $cleanPort
+    })
+
+    $savedPath = Save-NetDiagSiteConfig -CustomTargets $existingTargets.ToArray() -ConfigPath $targetPath
+    return [PSCustomObject]@{
+        Added         = $true
+        AlreadyExists = $false
+        Path          = $savedPath
+        TotalCount    = $existingTargets.Count
+    }
+}
+
 function Initialize-NetDiagSiteConfigFile {
     param([string]$ConfigPath = $null)
 

@@ -1,6 +1,6 @@
 @{
     RootModule        = 'NetDiag.psm1'
-    ModuleVersion     = '17.11.0'
+    ModuleVersion     = '17.12.0'
     GUID              = '9f7c8a2d-5e41-4c9b-b2c4-16a100001610'
     Author            = 'Jonathan Bullock (Jo-Labs)'
     CompanyName       = 'Jo-Labs'
@@ -20,6 +20,7 @@
         'Get-NetDiagSiteConfig',
         'Get-DiscoveredSiteTargets',
         'Save-NetDiagSiteConfig',
+        'Add-NetDiagSiteTarget',
         'Initialize-NetDiagSiteConfigFile',
         'Get-StaticNetworkAdapters',
         'Invoke-SwitchStaticToDHCP',

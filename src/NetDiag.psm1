@@ -160,6 +160,7 @@ Export-ModuleMember -Function @(
     "Get-NetDiagSiteConfig",
     "Get-DiscoveredSiteTargets",
     "Save-NetDiagSiteConfig",
+    "Add-NetDiagSiteTarget",
     "Initialize-NetDiagSiteConfigFile",
     "Get-StaticNetworkAdapters",
     "Invoke-SwitchStaticToDHCP",
