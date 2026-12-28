@@ -234,7 +234,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.9`r`n" +
+                "User-Agent: NetDiag/17.10`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)

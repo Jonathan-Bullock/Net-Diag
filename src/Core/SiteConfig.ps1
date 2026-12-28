@@ -184,9 +184,12 @@ function Get-DiscoveredSiteTargets {
         }
     } catch { }
 
-    # 2. Local Interface DNS Servers on active (Up) adapters (Priority 2; skip IPv6 placeholders & loopback)
+    # 2. Local Interface DNS Servers on active (Up) non-virtual adapters (Priority 2; skip IPv6 placeholders & loopback)
     try {
-        $ipCfgs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq "Up" })
+        $ipCfgs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object {
+            $_.NetAdapter.Status -eq "Up" -and
+            $_.InterfaceAlias -notmatch '(?i)vEthernet|Default Switch|WSL|Docker|VMnet|VirtualBox|Loopback'
+        })
         $dnsIdx = 1
         foreach ($ic in $ipCfgs) {
             if ($ic.DNSServer -and $ic.DNSServer.ServerAddresses) {

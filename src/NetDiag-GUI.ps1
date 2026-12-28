@@ -1,4 +1,4 @@
-# NetDiag v17.9 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.10 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -1909,13 +1909,6 @@ function Show-SiteConfigForm {
     if ($siteCfg.Exists -and $siteCfg.CustomTargets -and $siteCfg.CustomTargets.Count -gt 0) {
         $targets = @($siteCfg.CustomTargets)
     } else {
-        $prevCursor = $form.Cursor
-        try {
-            $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            $targets     = @(Get-DiscoveredSiteTargets)
-        } finally {
-            $form.Cursor = $prevCursor
-        }
         $usingAuto = $true
     }
 
@@ -1932,13 +1925,8 @@ function Show-SiteConfigForm {
     $lblBanner.Size      = New-Object System.Drawing.Size(566, 34)
     $lblBanner.Anchor    = "Top,Left,Right"
     if ($usingAuto) {
-        if ($targets.Count -gt 0) {
-            $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
-            $lblBanner.Text      = "Pre-populated with $($targets.Count) verified working local service(s) in priority order. Edit or reorder rows, run portably, or save to CSV."
-        } else {
-            $lblBanner.ForeColor = [System.Drawing.Color]::DimGray
-            $lblBanner.Text      = "No responding local services auto-detected (no assumed IPs added). Add targets below or click Load CSV... to import a CSV file."
-        }
+        $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
+        $lblBanner.Text      = "Scanning local gateway, DNS, AD & DHCP services in the background..."
     } else {
         $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
         $lblBanner.Text      = "Loaded CSV ($($targets.Count) target(s)): $activeCsv"
@@ -1976,6 +1964,33 @@ function Show-SiteConfigForm {
         [void]$grid.Rows.Add("$($t.Name)", "$($t.Host)", "$pVal")
     }
     $dlg.Controls.Add($grid)
+
+    # Background discovery state (hashtable reference shared safely across closures)
+    $discoverState = @{
+        PowerShell = $null
+        Handle     = $null
+        Timer      = $null
+        Cancelled  = $false
+        ActiveCsv  = $activeCsv
+    }
+
+    $stopAsyncDiscovery = {
+        $discoverState.Cancelled = $true
+        if ($discoverState.Timer) {
+            try { $discoverState.Timer.Stop() } catch { }
+        }
+        if ($discoverState.PowerShell) {
+            $oldPs     = $discoverState.PowerShell
+            $oldHandle = $discoverState.Handle
+            $discoverState.PowerShell = $null
+            $discoverState.Handle     = $null
+            if ($oldHandle -and $oldHandle.IsCompleted) {
+                try { $oldPs.Dispose() } catch { }
+            } else {
+                try { [void]$oldPs.BeginStop($null, $null) } catch { }
+            }
+        }
+    }
 
     # Side reorder, rediscover & CSV import buttons
     $btnUp = New-Object System.Windows.Forms.Button
@@ -2028,26 +2043,91 @@ function Show-SiteConfigForm {
     $btnRediscover.Location = New-Object System.Drawing.Point(494, 146)
     $btnRediscover.Size     = New-Object System.Drawing.Size(86, 28)
     $btnRediscover.Anchor   = "Top,Right"
-    $btnRediscover.Add_Click({
-        $oldCur = $dlg.Cursor
-        try {
-            $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            $fresh = @(Get-DiscoveredSiteTargets)
-        } finally {
-            $dlg.Cursor = $oldCur
-        }
-        $grid.Rows.Clear()
-        foreach ($ft in $fresh) {
-            [void]$grid.Rows.Add("$($ft.Name)", "$($ft.Host)", "$([int]$ft.Port)")
-        }
-        $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
-        $lblBanner.Text = if ($fresh.Count -gt 0) {
-            "Verified $($fresh.Count) responding local service(s) in priority order."
-        } else {
-            "No responding local services detected (no assumed IPs added)."
-        }
-    })
     $dlg.Controls.Add($btnRediscover)
+
+    $startAsyncDiscovery = {
+        param([bool]$IsInitial)
+        & $stopAsyncDiscovery
+        $discoverState.Cancelled = $false
+
+        $btnRediscover.Enabled = $false
+        $btnRediscover.Text    = "Scanning..."
+        $lblBanner.ForeColor   = [System.Drawing.Color]::DarkSlateBlue
+        $lblBanner.Text        = "Scanning local gateway, DNS, AD & DHCP services..."
+
+        try {
+            if (-not $script:RunspacePool -or $script:RunspacePool.RunspacePoolStateInfo.State -ne [System.Management.Automation.Runspaces.RunspacePoolState]::Opened) {
+                Initialize-RunspacePool
+            }
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $script:RunspacePool
+            [void]$ps.AddCommand("Get-DiscoveredSiteTargets")
+            $discoverState.PowerShell = $ps
+            $discoverState.Handle     = $ps.BeginInvoke()
+
+            if (-not $discoverState.Timer) {
+                $t = New-Object System.Windows.Forms.Timer
+                $t.Interval = 60
+                $t.Add_Tick({
+                    if (-not $discoverState.PowerShell -or -not $discoverState.Handle) {
+                        $discoverState.Timer.Stop()
+                        return
+                    }
+                    if (-not $discoverState.Handle.IsCompleted) { return }
+
+                    $discoverState.Timer.Stop()
+                    $psDone     = $discoverState.PowerShell
+                    $handleDone = $discoverState.Handle
+                    $discoverState.PowerShell = $null
+                    $discoverState.Handle     = $null
+
+                    $fresh = @()
+                    $errMsg = $null
+                    try {
+                        $rawOut = $psDone.EndInvoke($handleDone)
+                        if ($rawOut) { $fresh = @($rawOut | Where-Object { $_ -and $_.Host }) }
+                    } catch {
+                        $errMsg = $_.Exception.Message
+                    } finally {
+                        try { $psDone.Dispose() } catch { }
+                    }
+
+                    if ($discoverState.Cancelled -or $dlg.IsDisposed) { return }
+
+                    $btnRediscover.Enabled = $true
+                    $btnRediscover.Text    = "Rediscover"
+
+                    if ($errMsg) {
+                        $lblBanner.ForeColor = [System.Drawing.Color]::DarkOrange
+                        $lblBanner.Text      = "Auto-discovery could not complete ($errMsg). Add targets manually or click Load CSV..."
+                        return
+                    }
+
+                    $grid.Rows.Clear()
+                    foreach ($ft in $fresh) {
+                        $pInt = if ($null -ne $ft.Port) { [int]$ft.Port } else { 0 }
+                        [void]$grid.Rows.Add("$($ft.Name)", "$($ft.Host)", "$pInt")
+                    }
+                    if ($fresh.Count -gt 0) {
+                        $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
+                        $lblBanner.Text      = "Pre-populated with $($fresh.Count) verified working local service(s) in priority order. Edit or reorder rows, run portably, or save to CSV."
+                    } else {
+                        $lblBanner.ForeColor = [System.Drawing.Color]::DimGray
+                        $lblBanner.Text      = "No responding local services auto-detected (no assumed IPs added). Add targets below or click Load CSV... to import a CSV file."
+                    }
+                })
+                $discoverState.Timer = $t
+            }
+            $discoverState.Timer.Start()
+        } catch {
+            $btnRediscover.Enabled = $true
+            $btnRediscover.Text    = "Rediscover"
+            $lblBanner.ForeColor   = [System.Drawing.Color]::DarkOrange
+            $lblBanner.Text        = "Could not start background discovery ($($_.Exception.Message)). Add targets manually or click Load CSV..."
+        }
+    }
+
+    $btnRediscover.Add_Click({ & $startAsyncDiscovery $false })
 
     $btnLoadCsv = New-Object System.Windows.Forms.Button
     $btnLoadCsv.Text     = "Load CSV..."
@@ -2058,19 +2138,22 @@ function Show-SiteConfigForm {
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
         $ofd.Title  = "Select Site Devices CSV"
         $ofd.Filter = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
-        if ($activeCsv -and (Test-Path -Path (Split-Path -Path $activeCsv -Parent))) {
-            $ofd.InitialDirectory = Split-Path -Path $activeCsv -Parent
+        if ($discoverState.ActiveCsv -and (Test-Path -Path (Split-Path -Path $discoverState.ActiveCsv -Parent))) {
+            $ofd.InitialDirectory = Split-Path -Path $discoverState.ActiveCsv -Parent
         }
         if ($ofd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
             try {
+                & $stopAsyncDiscovery
+                $btnRediscover.Enabled = $true
+                $btnRediscover.Text    = "Rediscover"
                 $loaded = @(Import-NetDiagSiteCsv -CsvPath $ofd.FileName)
                 $grid.Rows.Clear()
                 foreach ($lt in $loaded) {
                     [void]$grid.Rows.Add("$($lt.Name)", "$($lt.Host)", "$([int]$lt.Port)")
                 }
-                $activeCsv = $ofd.FileName
+                $discoverState.ActiveCsv = $ofd.FileName
                 $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
-                $lblBanner.Text = "Loaded CSV ($($loaded.Count) target(s)): $activeCsv"
+                $lblBanner.Text = "Loaded CSV ($($loaded.Count) target(s)): $($discoverState.ActiveCsv)"
             } catch {
                 [System.Windows.Forms.MessageBox]::Show("Failed to read CSV: $($_.Exception.Message)", "Load Site CSV")
             }
@@ -2113,7 +2196,7 @@ function Show-SiteConfigForm {
             return
         }
         $script:SiteDlgTargets = $parsed
-        $script:SiteDlgName    = if ($activeCsv) { [System.IO.Path]::GetFileNameWithoutExtension($activeCsv) } else { "Site Devices" }
+        $script:SiteDlgName    = if ($discoverState.ActiveCsv) { [System.IO.Path]::GetFileNameWithoutExtension($discoverState.ActiveCsv) } else { "Site Devices" }
         $script:SiteDlgAction  = "Run"
         $dlg.DialogResult      = [System.Windows.Forms.DialogResult]::OK
         $dlg.Close()
@@ -2130,14 +2213,14 @@ function Show-SiteConfigForm {
         $sfd = New-Object System.Windows.Forms.SaveFileDialog
         $sfd.Title    = "Save Site Devices CSV"
         $sfd.Filter   = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
-        $sfd.FileName = if ($activeCsv) { [System.IO.Path]::GetFileName($activeCsv) } else { "netdiag-site.csv" }
-        if ($activeCsv -and (Test-Path -Path (Split-Path -Path $activeCsv -Parent))) {
-            $sfd.InitialDirectory = Split-Path -Path $activeCsv -Parent
+        $sfd.FileName = if ($discoverState.ActiveCsv) { [System.IO.Path]::GetFileName($discoverState.ActiveCsv) } else { "netdiag-site.csv" }
+        if ($discoverState.ActiveCsv -and (Test-Path -Path (Split-Path -Path $discoverState.ActiveCsv -Parent))) {
+            $sfd.InitialDirectory = Split-Path -Path $discoverState.ActiveCsv -Parent
         }
         if ($sfd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
             try {
                 $savedPath = Save-NetDiagSiteConfig -CustomTargets $parsed -ConfigPath $sfd.FileName
-                $activeCsv = $savedPath
+                $discoverState.ActiveCsv = $savedPath
                 $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
                 $lblBanner.Text = "Saved CSV ($($parsed.Count) target(s)) to: $savedPath"
                 Write-OutputBox "Saved site CSV to: $savedPath" "Blue"
@@ -2157,6 +2240,17 @@ function Show-SiteConfigForm {
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton      = $btnClose
     $dlg.Controls.Add($btnClose)
+
+    if ($usingAuto) {
+        $dlg.Add_Shown({ & $startAsyncDiscovery $true })
+    }
+    $dlg.Add_FormClosed({
+        & $stopAsyncDiscovery
+        if ($discoverState.Timer) {
+            try { $discoverState.Timer.Dispose() } catch { }
+            $discoverState.Timer = $null
+        }
+    })
 
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
