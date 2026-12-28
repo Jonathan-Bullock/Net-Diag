@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.2"
+$script:NetDiagVersion = "17.3"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -273,7 +273,7 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll        = $false
             IncludeInAdvancedSuite = $false
             IncludeInIndividual    = $true
-            Description            = "Tests optional site-specific devices if a netdiag-site.json file is present."
+            Description            = "Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
         },
         [PSCustomObject]@{
             Id                     = "ExternalPortScan"

@@ -1,6 +1,6 @@
-﻿# NetDiag v17.2 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.3 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
-# 100% portable as a single file (no external .json files required).
+# 100% portable as a single file (no external config files required).
 
 try { Clear-Host } catch { }
 
@@ -441,7 +441,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.2"
+$script:NetDiagVersion = "17.3"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -712,7 +712,7 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll        = $false
             IncludeInAdvancedSuite = $false
             IncludeInIndividual    = $true
-            Description            = "Tests optional site-specific devices if a netdiag-site.json file is present."
+            Description            = "Tests optional site-specific devices from netdiag-site.csv (or live-verified local services)."
         },
         [PSCustomObject]@{
             Id                     = "ExternalPortScan"
@@ -753,7 +753,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.2")
+    param([string]$Version = "17.3")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -772,7 +772,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.2")
+    param([string]$Version = "17.3")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -849,7 +849,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.2",
+        [string]$Version = "17.3",
         [string]$ScriptRoot = $null
     )
 
@@ -890,7 +890,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.2",
+        [string]$Version = "17.3",
         [string]$SourceExePath = $null
     )
 
@@ -1017,9 +1017,11 @@ try {
 }
 
 # --- Source: src/Core/SiteConfig.ps1 ---
-# NetDiag v17.0 - Optional Site Setting Config File Support (Issue #8)
+# NetDiag v17.3 - Optional Site Devices CSV Config Support (Issue #8)
 # Completely optional and zero-footprint by default: NetDiag runs 100% portably as a single file
 # from Downloads, USB drives, or network shares without creating any files unless explicitly requested.
+# Uses standard 3-column CSV (Name,Host,Port) in netdiag-site.csv and ONLY pre-populates verified,
+# reachable local services (never assumed or non-existent IPs).
 
 function Get-NetDiagDataDirectory {
     $progData = Join-Path $env:ProgramData "NetDiag"
@@ -1044,37 +1046,93 @@ function Get-NetDiagSiteConfigPath {
     param([string]$SearchRoot = $null)
 
     $candidates = New-Object System.Collections.ArrayList
+    $fileName   = "netdiag-site.csv"
+
     if ($SearchRoot) {
-        [void]$candidates.Add((Join-Path $SearchRoot "netdiag-site.json"))
+        [void]$candidates.Add((Join-Path $SearchRoot $fileName))
         $parent = Split-Path -Path $SearchRoot -Parent
         if ($parent) {
-            [void]$candidates.Add((Join-Path $parent "netdiag-site.json"))
+            [void]$candidates.Add((Join-Path $parent $fileName))
         }
     }
     try {
         $procDir = Split-Path -Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Parent
-        if ($procDir) { [void]$candidates.Add((Join-Path $procDir "netdiag-site.json")) }
+        if ($procDir) { [void]$candidates.Add((Join-Path $procDir $fileName)) }
     } catch { }
-    [void]$candidates.Add((Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.json"))
-    [void]$candidates.Add((Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.json"))
+    [void]$candidates.Add((Join-Path (Get-Location).Path $fileName))
+    [void]$candidates.Add((Join-Path (Join-Path $env:ProgramData "NetDiag") $fileName))
+    [void]$candidates.Add((Join-Path (Join-Path $env:APPDATA "NetDiag") $fileName))
 
     foreach ($p in ($candidates | Select-Object -Unique)) {
         if ($p -and (Test-Path -Path $p)) {
             return $p
         }
     }
-    # Do NOT touch or create any folders/files when no site config exists
+    # Do NOT touch or create any folders/files when no site CSV exists
     return $null
 }
 
 function Get-NetDiagDefaultSiteConfig {
     return [PSCustomObject]@{
-        SiteName          = "Default Site"
+        SiteName          = "Site Devices"
         CustomTargets     = @()
         ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443)
         VoipSipServer     = ""
         DhcpBaselinePath  = ""
     }
+}
+
+function Import-NetDiagSiteCsv {
+    param([string]$CsvPath)
+
+    $targets = New-Object System.Collections.ArrayList
+    if (-not $CsvPath -or -not (Test-Path -Path $CsvPath)) {
+        return $targets.ToArray()
+    }
+
+    # Filter out blank lines and optional '#' comment lines before Import-Csv
+    $rawLines = @(Get-Content -Path $CsvPath -ErrorAction Stop | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith("#")
+    })
+    if ($rawLines.Count -eq 0) {
+        return $targets.ToArray()
+    }
+
+    $rows = @($rawLines | ConvertFrom-Csv)
+    foreach ($r in $rows) {
+        $hostVal = ""
+        if ($r.PSObject.Properties["Host"] -and $r.Host) {
+            $hostVal = $r.Host.ToString().Trim()
+        } elseif ($r.PSObject.Properties["IP"] -and $r.IP) {
+            $hostVal = $r.IP.ToString().Trim()
+        } elseif ($r.PSObject.Properties["Address"] -and $r.Address) {
+            $hostVal = $r.Address.ToString().Trim()
+        }
+        if ([string]::IsNullOrWhiteSpace($hostVal)) { continue }
+
+        $nameVal = $hostVal
+        if ($r.PSObject.Properties["Name"] -and -not [string]::IsNullOrWhiteSpace("$($r.Name)")) {
+            $nameVal = $r.Name.ToString().Trim()
+        } elseif ($r.PSObject.Properties["Device"] -and -not [string]::IsNullOrWhiteSpace("$($r.Device)")) {
+            $nameVal = $r.Device.ToString().Trim()
+        }
+
+        $portVal = 0
+        if ($r.PSObject.Properties["Port"] -and -not [string]::IsNullOrWhiteSpace("$($r.Port)")) {
+            $parsedPort = 0
+            if ([int]::TryParse($r.Port.ToString().Trim(), [ref]$parsedPort) -and $parsedPort -ge 0 -and $parsedPort -le 65535) {
+                $portVal = $parsedPort
+            }
+        }
+
+        [void]$targets.Add([PSCustomObject]@{
+            Name = $nameVal
+            Host = $hostVal
+            Port = $portVal
+        })
+    }
+
+    return $targets.ToArray()
 }
 
 function Get-NetDiagSiteConfig {
@@ -1097,22 +1155,18 @@ function Get-NetDiagSiteConfig {
     }
 
     try {
-        $raw = Get-Content -Path $resolvedPath -Raw -ErrorAction Stop | ConvertFrom-Json
-        $targets = @()
-        if ($raw.CustomTargets) { $targets = @($raw.CustomTargets) }
-        $ports = if ($raw.ExternalScanPorts -and @($raw.ExternalScanPorts).Count -gt 0) {
-            @($raw.ExternalScanPorts | ForEach-Object { [int]$_ })
-        } else {
-            $defaultCfg.ExternalScanPorts
-        }
+        $targets  = @(Import-NetDiagSiteCsv -CsvPath $resolvedPath)
+        $baseName = [System.IO.Path]::GetFileNameWithoutExtension($resolvedPath)
+        $siteLbl  = if ($baseName -and $baseName -ne "netdiag-site") { $baseName } else { $defaultCfg.SiteName }
+
         return [PSCustomObject]@{
             ConfigPath        = $resolvedPath
             Exists            = $true
-            SiteName          = if ($raw.SiteName) { $raw.SiteName } else { $defaultCfg.SiteName }
+            SiteName          = $siteLbl
             CustomTargets     = $targets
-            ExternalScanPorts = $ports
-            VoipSipServer     = if ($raw.VoipSipServer) { $raw.VoipSipServer } else { "" }
-            DhcpBaselinePath  = if ($raw.DhcpBaselinePath) { $raw.DhcpBaselinePath } else { "" }
+            ExternalScanPorts = $defaultCfg.ExternalScanPorts
+            VoipSipServer     = ""
+            DhcpBaselinePath  = ""
             LoadError         = $null
         }
     } catch {
@@ -1130,24 +1184,26 @@ function Get-NetDiagSiteConfig {
 }
 
 function Get-DiscoveredSiteTargets {
-    $discovered = New-Object System.Collections.ArrayList
+    # Discovers local infrastructure candidates and probes them in parallel so ONLY verified,
+    # currently responding services & open ports are pre-populated (never assumed/non-existent IPs).
+    $candidates = New-Object System.Collections.ArrayList
     $seenHosts  = New-Object System.Collections.Generic.HashSet[string]
 
-    # 1. Default Gateway(s) (Priority 1)
+    # 1. Default Gateway(s) (Priority 1) - verify TCP 443 / 80 or ICMP ping
     try {
         $gateways = @((Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
-            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne "0.0.0.0" } | Select-Object -Unique)
         $gwIdx = 1
         foreach ($gw in $gateways) {
             if ($seenHosts.Add($gw)) {
                 $label = if ($gwIdx -eq 1) { "Primary Gateway" } else { "Gateway $gwIdx" }
-                [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $gw; Port = 443 })
+                [void]$candidates.Add([PSCustomObject]@{ Name = $label; Host = $gw; ProbePorts = @(443, 80) })
                 $gwIdx++
             }
         }
     } catch { }
 
-    # 2. Local Interface DNS Servers (Priority 2; skip Windows IPv6 placeholders & loopback)
+    # 2. Local Interface DNS Servers on active (Up) adapters (Priority 2; skip IPv6 placeholders & loopback)
     try {
         $ipCfgs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq "Up" })
         $dnsIdx = 1
@@ -1158,7 +1214,7 @@ function Get-DiscoveredSiteTargets {
                     if ($srv -match '^fec0:0:0:ffff::[123]$' -or $srv -eq "::1" -or $srv -like "127.*") { continue }
                     if ($seenHosts.Add($srv)) {
                         $label = if ($dnsIdx -eq 1) { "Primary DNS ($($ic.InterfaceAlias))" } else { "DNS Server $dnsIdx" }
-                        [void]$discovered.Add([PSCustomObject]@{ Name = $label; Host = $srv; Port = 53 })
+                        [void]$candidates.Add([PSCustomObject]@{ Name = $label; Host = $srv; ProbePorts = @(53) })
                         $dnsIdx++
                     }
                 }
@@ -1166,7 +1222,7 @@ function Get-DiscoveredSiteTargets {
         }
     } catch { }
 
-    # 3. Active Directory Domain Controllers if domain-joined (Priority 3)
+    # 3. Active Directory Domain Controllers if domain-joined (Priority 3) - verify LDAP 389 / SMB 445 or ICMP
     try {
         $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
         if ($cs -and $cs.Domain -and $cs.Domain -ne "WORKGROUP") {
@@ -1175,53 +1231,131 @@ function Get-DiscoveredSiteTargets {
             $dcIdx = 1
             foreach ($dc in $dcs) {
                 if ($seenHosts.Add($dc)) {
-                    [void]$discovered.Add([PSCustomObject]@{ Name = "Domain Controller $dcIdx"; Host = $dc; Port = 389 })
+                    [void]$candidates.Add([PSCustomObject]@{ Name = "Domain Controller $dcIdx"; Host = $dc; ProbePorts = @(389, 445) })
                     $dcIdx++
                 }
             }
         }
     } catch { }
 
-    # 4. DHCP Server(s) if distinct from Gateway/DNS (Priority 4)
+    # 4. DHCP Server(s) on active adapters if distinct from Gateway/DNS (Priority 4) - verify ICMP ping
     try {
         $dhcpNics = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue |
-            Where-Object { $_.IPEnabled -and $_.DHCPEnabled -and $_.DHCPServer -and $_.DHCPServer -ne "255.255.255.255" })
+            Where-Object { $_.IPEnabled -and $_.DHCPEnabled -and $_.DHCPServer -and $_.DHCPServer -ne "255.255.255.255" -and $_.DHCPServer -ne "0.0.0.0" })
         foreach ($nic in $dhcpNics) {
             if ($seenHosts.Add($nic.DHCPServer)) {
-                [void]$discovered.Add([PSCustomObject]@{ Name = "DHCP Server"; Host = $nic.DHCPServer; Port = 0 })
+                [void]$candidates.Add([PSCustomObject]@{ Name = "DHCP Server"; Host = $nic.DHCPServer; ProbePorts = @() })
             }
         }
     } catch { }
 
-    return $discovered.ToArray()
+    if ($candidates.Count -eq 0) {
+        return @()
+    }
+
+    # Verify all candidate hosts & service ports in parallel before including them
+    $hostsToPing = @($candidates | ForEach-Object { $_.Host } | Select-Object -Unique)
+    $pingLookup  = @{}
+    if (Get-Command -Name "Invoke-ParallelPing" -ErrorAction SilentlyContinue) {
+        $pingRes = @(Invoke-ParallelPing -Targets $hostsToPing -Count 1 -TimeoutMs 800)
+        foreach ($pr in $pingRes) { $pingLookup[$pr.Target] = $pr }
+    } else {
+        foreach ($h in $hostsToPing) {
+            try {
+                $p = New-Object System.Net.NetworkInformation.Ping
+                $reply = $p.Send($h, 800)
+                $pingLookup[$h] = [PSCustomObject]@{ Target = $h; Success = ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) }
+                $p.Dispose()
+            } catch {
+                $pingLookup[$h] = [PSCustomObject]@{ Target = $h; Success = $false }
+            }
+        }
+    }
+
+    $tcpProbes = New-Object System.Collections.ArrayList
+    foreach ($c in $candidates) {
+        foreach ($pt in $c.ProbePorts) {
+            [void]$tcpProbes.Add(@{ Name = $c.Name; Host = $c.Host; Port = [int]$pt })
+        }
+    }
+    $tcpLookup = @{}
+    if ($tcpProbes.Count -gt 0) {
+        if (Get-Command -Name "Invoke-ParallelTcpConnect" -ErrorAction SilentlyContinue) {
+            $tcpRes = @(Invoke-ParallelTcpConnect -Targets $tcpProbes.ToArray() -TimeoutMs 900)
+            foreach ($tr in $tcpRes) { $tcpLookup["$($tr.Host):$($tr.Port)"] = $tr }
+        } else {
+            foreach ($tp in $tcpProbes) {
+                $ok = $false
+                try {
+                    $cli = New-Object System.Net.Sockets.TcpClient
+                    $ar  = $cli.BeginConnect($tp.Host, [int]$tp.Port, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(900, $false) -and $cli.Connected) { $ok = $true }
+                    $cli.Close()
+                } catch { }
+                $tcpLookup["$($tp.Host):$($tp.Port)"] = [PSCustomObject]@{ Host = $tp.Host; Port = [int]$tp.Port; Connected = $ok }
+            }
+        }
+    }
+
+    # Include ONLY candidates that actually responded (with the verified open port, or Port=0 if ping-only)
+    $verified = New-Object System.Collections.ArrayList
+    foreach ($c in $candidates) {
+        $verifiedPort = -1
+        foreach ($pt in $c.ProbePorts) {
+            $key = "$($c.Host):$([int]$pt)"
+            if ($tcpLookup.ContainsKey($key) -and $tcpLookup[$key].Connected) {
+                $verifiedPort = [int]$pt
+                break
+            }
+        }
+
+        $pingOk = ($pingLookup.ContainsKey($c.Host) -and $pingLookup[$c.Host].Success)
+
+        if ($verifiedPort -gt 0) {
+            [void]$verified.Add([PSCustomObject]@{ Name = $c.Name; Host = $c.Host; Port = $verifiedPort })
+        } elseif ($pingOk) {
+            [void]$verified.Add([PSCustomObject]@{ Name = $c.Name; Host = $c.Host; Port = 0 })
+        }
+        # If neither any service port nor ICMP responded, exclude it (no unverified/dead targets!)
+    }
+
+    return $verified.ToArray()
 }
 
 function Save-NetDiagSiteConfig {
     param(
-        [string]$SiteName = "Office Site",
         [object[]]$CustomTargets = @(),
-        [int[]]$ExternalScanPorts = @(21, 22, 25, 53, 80, 110, 143, 443, 445, 587, 993, 3389, 8080, 8443),
-        [string]$VoipSipServer = "",
-        [string]$DhcpBaselinePath = "",
         [string]$ConfigPath = $null
     )
 
     $existing   = if ($ConfigPath) { $ConfigPath } else { Get-NetDiagSiteConfigPath }
-    $targetPath = if ($existing) { $existing } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.json" }
+    $targetPath = if ($existing) { $existing } else { Join-Path (Get-NetDiagDataDirectory) "netdiag-site.csv" }
 
     $dir = Split-Path -Path $targetPath -Parent
     if ($dir -and -not (Test-Path -Path $dir)) {
         New-Item -Path $dir -ItemType Directory -Force | Out-Null
     }
 
-    $obj = [PSCustomObject]@{
-        SiteName          = $SiteName
-        CustomTargets     = @($CustomTargets)
-        ExternalScanPorts = @($ExternalScanPorts)
-        VoipSipServer     = $VoipSipServer
-        DhcpBaselinePath  = $DhcpBaselinePath
+    $cleanRows = @($CustomTargets | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace("$($_.Host)") } | ForEach-Object {
+        $pVal = 0
+        if ($null -ne $_.Port) {
+            $tmp = 0
+            if ([int]::TryParse("$($_.Port)", [ref]$tmp) -and $tmp -ge 0 -and $tmp -le 65535) { $pVal = $tmp }
+        }
+        $nVal = if (-not [string]::IsNullOrWhiteSpace("$($_.Name)")) { $_.Name.ToString().Trim() } else { $_.Host.ToString().Trim() }
+        [PSCustomObject]@{
+            Name = $nVal
+            Host = $_.Host.ToString().Trim()
+            Port = $pVal
+        }
+    })
+
+    if ($cleanRows.Count -gt 0) {
+        $cleanRows | Export-Csv -Path $targetPath -NoTypeInformation -Encoding UTF8
+    } else {
+        # Never write assumed/fake IPs - write a clean CSV header only when no targets are supplied
+        Set-Content -Path $targetPath -Value '"Name","Host","Port"' -Encoding UTF8
     }
-    Set-Content -Path $targetPath -Value ($obj | ConvertTo-Json -Depth 5) -Encoding UTF8
     return $targetPath
 }
 
@@ -1233,11 +1367,9 @@ function Initialize-NetDiagSiteConfigFile {
         return $existing
     }
 
+    # Only populate with live-verified working local services; never fall back to assumed IPs
     $discovered = @(Get-DiscoveredSiteTargets)
-    if ($discovered.Count -eq 0) {
-        $discovered = @([PSCustomObject]@{ Name = "Local Router"; Host = "192.168.1.1"; Port = 443 })
-    }
-    return (Save-NetDiagSiteConfig -SiteName "Office Site" -CustomTargets $discovered -ConfigPath $ConfigPath)
+    return (Save-NetDiagSiteConfig -CustomTargets $discovered -ConfigPath $ConfigPath)
 }
 
 # --- Source: src/Core/NetworkTools.ps1 ---
@@ -2878,7 +3010,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.2"
+            $req.UserAgent = "NetDiag/17.3"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3371,7 +3503,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.2`r`n" +
+                "User-Agent: NetDiag/17.3`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -4067,8 +4199,8 @@ function Invoke-DHCPServerTrackerTest {
 }
 
 # --- Source: src/Tests/Test-SiteTargets.ps1 ---
-# NetDiag v16.4 - Site-Specific Device & Service Check (Issue #8)
-# Reads CustomTargets from netdiag-site.json and tests ICMP ping + optional TCP port connectivity in parallel.
+# NetDiag v17.3 - Site-Specific Device & Service Check (Issue #8)
+# Reads targets from netdiag-site.csv (Name,Host,Port) or in-memory CustomTargets and tests ICMP ping + optional TCP port in parallel.
 
 function Invoke-SiteTargetsTest {
     param(
@@ -4081,13 +4213,13 @@ function Invoke-SiteTargetsTest {
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.json
+    # Support in-memory targets (portable, zero-file mode) OR optional netdiag-site.csv
     $siteCfg = $null
     if ($CustomTargets -and $CustomTargets.Count -gt 0) {
         $siteCfg = [PSCustomObject]@{
             ConfigPath    = "(In-Memory / Portable)"
             Exists        = $true
-            SiteName      = if ($SiteName) { $SiteName } else { "Active Site" }
+            SiteName      = if ($SiteName) { $SiteName } else { "Site Devices" }
             CustomTargets = @($CustomTargets)
             LoadError     = $null
         }
@@ -4097,26 +4229,44 @@ function Invoke-SiteTargetsTest {
         $candidatePaths = @()
         if ($ConfigPath) { $candidatePaths += $ConfigPath }
         $candidatePaths += @(
-            (Join-Path (Get-Location).Path "netdiag-site.json"),
-            (Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.json"),
-            (Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.json")
+            (Join-Path (Get-Location).Path "netdiag-site.csv"),
+            (Join-Path (Join-Path $env:ProgramData "NetDiag") "netdiag-site.csv"),
+            (Join-Path (Join-Path $env:APPDATA "NetDiag") "netdiag-site.csv")
         )
         $found = $candidatePaths | Where-Object { $_ -and (Test-Path -Path $_) } | Select-Object -First 1
         if ($found) {
             try {
-                $raw = Get-Content -Path $found -Raw | ConvertFrom-Json
+                $rawLines = @(Get-Content -Path $found -ErrorAction Stop | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith("#")
+                })
+                $parsedTargets = New-Object System.Collections.ArrayList
+                if ($rawLines.Count -gt 0) {
+                    foreach ($r in @($rawLines | ConvertFrom-Csv)) {
+                        $hVal = if ($r.PSObject.Properties["Host"] -and $r.Host) { $r.Host.ToString().Trim() } elseif ($r.PSObject.Properties["IP"] -and $r.IP) { $r.IP.ToString().Trim() } else { "" }
+                        if ([string]::IsNullOrWhiteSpace($hVal)) { continue }
+                        $nVal = if ($r.PSObject.Properties["Name"] -and -not [string]::IsNullOrWhiteSpace("$($r.Name)")) { $r.Name.ToString().Trim() } else { $hVal }
+                        $pVal = 0
+                        if ($r.PSObject.Properties["Port"] -and -not [string]::IsNullOrWhiteSpace("$($r.Port)")) {
+                            $tmpP = 0
+                            if ([int]::TryParse($r.Port.ToString().Trim(), [ref]$tmpP) -and $tmpP -ge 0 -and $tmpP -le 65535) { $pVal = $tmpP }
+                        }
+                        [void]$parsedTargets.Add([PSCustomObject]@{ Name = $nVal; Host = $hVal; Port = $pVal })
+                    }
+                }
+                $baseName = [System.IO.Path]::GetFileNameWithoutExtension($found)
+                $siteLbl  = if ($baseName -and $baseName -ne "netdiag-site") { $baseName } else { "Site Devices" }
                 $siteCfg = [PSCustomObject]@{
                     ConfigPath    = $found
                     Exists        = $true
-                    SiteName      = if ($raw.SiteName) { $raw.SiteName } else { "Custom Site" }
-                    CustomTargets = if ($raw.CustomTargets) { @($raw.CustomTargets) } else { @() }
+                    SiteName      = $siteLbl
+                    CustomTargets = $parsedTargets.ToArray()
                     LoadError     = $null
                 }
             } catch {
-                $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site"; CustomTargets = @(); LoadError = $_.Exception.Message }
+                $siteCfg = [PSCustomObject]@{ ConfigPath = $found; Exists = $true; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $_.Exception.Message }
             }
         } else {
-            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Default Site"; CustomTargets = @(); LoadError = $null }
+            $siteCfg = [PSCustomObject]@{ ConfigPath = "(None)"; Exists = $false; SiteName = "Site Devices"; CustomTargets = @(); LoadError = $null }
         }
     }
 
@@ -4129,7 +4279,7 @@ function Invoke-SiteTargetsTest {
             Skipped    = $false
             DurationMs = [int]$sw.ElapsedMilliseconds
             Data       = $siteCfg
-            Lines      = @(@{ Text = "Site Devices Test: FAILED`r`n - Invalid JSON in $($siteCfg.ConfigPath): $($siteCfg.LoadError)"; Color = "Red" })
+            Lines      = @(@{ Text = "Site Devices Test: FAILED`r`n - Invalid CSV in $($siteCfg.ConfigPath): $($siteCfg.LoadError)"; Color = "Red" })
         }
     }
 
@@ -4422,6 +4572,7 @@ $script:SharedFunctionNames = @(
     "Get-NetDiagDataDirectory",
     "Get-NetDiagSiteConfigPath",
     "Get-NetDiagDefaultSiteConfig",
+    "Import-NetDiagSiteCsv",
     "Get-NetDiagSiteConfig",
     "Get-DiscoveredSiteTargets",
     "Save-NetDiagSiteConfig",
@@ -5685,7 +5836,7 @@ function Start-SuiteRun {
 
     $selected = if ($IncludeAdvanced) {
         $list = @($script:TestRegistry | Where-Object { $_.IncludeInAdvancedSuite })
-        # Only include Site Devices if user actually placed a netdiag-site.json file
+        # Only include Site Devices if user actually placed a netdiag-site.csv file
         $siteCfg = Get-NetDiagSiteConfig
         if ($siteCfg.Exists -and $siteCfg.CustomTargets.Count -gt 0) {
             $siteEntry = $script:TestRegistry | Where-Object { $_.Id -eq "SiteTargets" } | Select-Object -First 1
@@ -6018,76 +6169,59 @@ function Show-DHCPRenewStabilityDialog {
 }
 
 function Show-SiteConfigForm {
-    $siteCfg   = Get-NetDiagSiteConfig
-    $usingAuto = $false
-    $targets   = @()
+    $siteCfg     = Get-NetDiagSiteConfig
+    $usingAuto   = $false
+    $activeCsv   = $siteCfg.ConfigPath
+    $targets     = @()
+
     if ($siteCfg.Exists -and $siteCfg.CustomTargets -and $siteCfg.CustomTargets.Count -gt 0) {
         $targets = @($siteCfg.CustomTargets)
     } else {
-        $targets   = @(Get-DiscoveredSiteTargets)
+        $prevCursor = $form.Cursor
+        try {
+            $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+            $targets     = @(Get-DiscoveredSiteTargets)
+        } finally {
+            $form.Cursor = $prevCursor
+        }
         $usingAuto = $true
     }
 
-    $defaultSiteName = $siteCfg.SiteName
-    if ($usingAuto -and ($defaultSiteName -eq "Default Site" -or [string]::IsNullOrWhiteSpace($defaultSiteName))) {
-        try {
-            $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
-            if ($cs -and $cs.Domain -and $cs.Domain -ne "WORKGROUP") {
-                $defaultSiteName = $cs.Domain
-            } else {
-                $defaultSiteName = "$env:COMPUTERNAME Local Site"
-            }
-        } catch {
-            $defaultSiteName = "Local Site"
-        }
-    }
-
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text            = "Site Config & Device Targets"
-    $dlg.Size            = New-Object System.Drawing.Size(600, 445)
-    $dlg.MinimumSize     = New-Object System.Drawing.Size(560, 400)
+    $dlg.Text            = "Site Devices (CSV Config)"
+    $dlg.Size            = New-Object System.Drawing.Size(610, 435)
+    $dlg.MinimumSize     = New-Object System.Drawing.Size(560, 385)
     $dlg.FormBorderStyle = "Sizable"
     $dlg.StartPosition   = "CenterParent"
+    if ($script:AppIcon) { $dlg.Icon = $script:AppIcon }
 
     $lblBanner = New-Object System.Windows.Forms.Label
     $lblBanner.Location  = New-Object System.Drawing.Point(14, 10)
-    $lblBanner.Size      = New-Object System.Drawing.Size(556, 30)
+    $lblBanner.Size      = New-Object System.Drawing.Size(566, 34)
     $lblBanner.Anchor    = "Top,Left,Right"
-    $lblBanner.ForeColor = if ($usingAuto) { [System.Drawing.Color]::DarkSlateBlue } else { [System.Drawing.Color]::ForestGreen }
-    $lblBanner.Text      = if ($usingAuto) {
-        "Pre-populated with auto-discovered local devices in priority order (Gateway, DNS, AD DC, DHCP). Edit or reorder rows, then run portably or optionally save."
+    if ($usingAuto) {
+        if ($targets.Count -gt 0) {
+            $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
+            $lblBanner.Text      = "Pre-populated with $($targets.Count) verified working local service(s) in priority order. Edit or reorder rows, run portably, or save to CSV."
+        } else {
+            $lblBanner.ForeColor = [System.Drawing.Color]::DimGray
+            $lblBanner.Text      = "No responding local services auto-detected (no assumed IPs added). Add targets below or click Load CSV... to import a CSV file."
+        }
     } else {
-        "Loaded saved site config: $($siteCfg.ConfigPath)"
+        $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
+        $lblBanner.Text      = "Loaded CSV ($($targets.Count) target(s)): $activeCsv"
     }
     $dlg.Controls.Add($lblBanner)
 
-    $lblSite = New-Object System.Windows.Forms.Label
-    $lblSite.Text     = "Site Name:"
-    $lblSite.Location = New-Object System.Drawing.Point(14, 48)
-    $lblSite.AutoSize = $true
-    $dlg.Controls.Add($lblSite)
-
-    $txtSite = New-Object System.Windows.Forms.TextBox
-    $txtSite.Location = New-Object System.Drawing.Point(92, 45)
-    $txtSite.Size     = New-Object System.Drawing.Size(195, 22)
-    $txtSite.Text     = $defaultSiteName
-    $dlg.Controls.Add($txtSite)
-
-    $lblSip = New-Object System.Windows.Forms.Label
-    $lblSip.Text     = "VoIP SIP Server (opt.):"
-    $lblSip.Location = New-Object System.Drawing.Point(298, 48)
-    $lblSip.AutoSize = $true
-    $dlg.Controls.Add($lblSip)
-
-    $txtSip = New-Object System.Windows.Forms.TextBox
-    $txtSip.Location = New-Object System.Drawing.Point(425, 45)
-    $txtSip.Size     = New-Object System.Drawing.Size(145, 22)
-    $txtSip.Anchor   = "Top,Left,Right"
-    $txtSip.Text     = if ($siteCfg.VoipSipServer) { $siteCfg.VoipSipServer } else { "" }
-    $dlg.Controls.Add($txtSip)
+    $lblFormat = New-Object System.Windows.Forms.Label
+    $lblFormat.Text      = "CSV Columns: Name, Host, Port (use 0 for ICMP Ping Only)"
+    $lblFormat.Location  = New-Object System.Drawing.Point(14, 48)
+    $lblFormat.AutoSize  = $true
+    $lblFormat.ForeColor = [System.Drawing.Color]::DimGray
+    $dlg.Controls.Add($lblFormat)
 
     $grid = New-Object System.Windows.Forms.DataGridView
-    $grid.Location                  = New-Object System.Drawing.Point(14, 78)
+    $grid.Location                  = New-Object System.Drawing.Point(14, 70)
     $grid.Size                      = New-Object System.Drawing.Size(470, 265)
     $grid.Anchor                    = "Top,Bottom,Left,Right"
     $grid.AllowUserToAddRows        = $true
@@ -6111,11 +6245,11 @@ function Show-SiteConfigForm {
     }
     $dlg.Controls.Add($grid)
 
-    # Side reorder & rediscover buttons
+    # Side reorder, rediscover & CSV import buttons
     $btnUp = New-Object System.Windows.Forms.Button
     $btnUp.Text     = "Move Up"
-    $btnUp.Location = New-Object System.Drawing.Point(492, 78)
-    $btnUp.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnUp.Location = New-Object System.Drawing.Point(494, 70)
+    $btnUp.Size     = New-Object System.Drawing.Size(86, 28)
     $btnUp.Anchor   = "Top,Right"
     $btnUp.Add_Click({
         if ($grid.CurrentRow -and -not $grid.CurrentRow.IsNewRow) {
@@ -6136,8 +6270,8 @@ function Show-SiteConfigForm {
 
     $btnDown = New-Object System.Windows.Forms.Button
     $btnDown.Text     = "Move Down"
-    $btnDown.Location = New-Object System.Drawing.Point(492, 112)
-    $btnDown.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnDown.Location = New-Object System.Drawing.Point(494, 104)
+    $btnDown.Size     = New-Object System.Drawing.Size(86, 28)
     $btnDown.Anchor   = "Top,Right"
     $btnDown.Add_Click({
         if ($grid.CurrentRow -and -not $grid.CurrentRow.IsNewRow) {
@@ -6159,19 +6293,59 @@ function Show-SiteConfigForm {
 
     $btnRediscover = New-Object System.Windows.Forms.Button
     $btnRediscover.Text     = "Rediscover"
-    $btnRediscover.Location = New-Object System.Drawing.Point(492, 154)
-    $btnRediscover.Size     = New-Object System.Drawing.Size(78, 28)
+    $btnRediscover.Location = New-Object System.Drawing.Point(494, 146)
+    $btnRediscover.Size     = New-Object System.Drawing.Size(86, 28)
     $btnRediscover.Anchor   = "Top,Right"
     $btnRediscover.Add_Click({
-        $fresh = @(Get-DiscoveredSiteTargets)
+        $oldCur = $dlg.Cursor
+        try {
+            $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+            $fresh = @(Get-DiscoveredSiteTargets)
+        } finally {
+            $dlg.Cursor = $oldCur
+        }
         $grid.Rows.Clear()
         foreach ($ft in $fresh) {
             [void]$grid.Rows.Add("$($ft.Name)", "$($ft.Host)", "$([int]$ft.Port)")
         }
         $lblBanner.ForeColor = [System.Drawing.Color]::DarkSlateBlue
-        $lblBanner.Text = "Rediscovered $($fresh.Count) local device(s) in priority order."
+        $lblBanner.Text = if ($fresh.Count -gt 0) {
+            "Verified $($fresh.Count) responding local service(s) in priority order."
+        } else {
+            "No responding local services detected (no assumed IPs added)."
+        }
     })
     $dlg.Controls.Add($btnRediscover)
+
+    $btnLoadCsv = New-Object System.Windows.Forms.Button
+    $btnLoadCsv.Text     = "Load CSV..."
+    $btnLoadCsv.Location = New-Object System.Drawing.Point(494, 182)
+    $btnLoadCsv.Size     = New-Object System.Drawing.Size(86, 28)
+    $btnLoadCsv.Anchor   = "Top,Right"
+    $btnLoadCsv.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Title  = "Select Site Devices CSV"
+        $ofd.Filter = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
+        if ($activeCsv -and (Test-Path -Path (Split-Path -Path $activeCsv -Parent))) {
+            $ofd.InitialDirectory = Split-Path -Path $activeCsv -Parent
+        }
+        if ($ofd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
+            try {
+                $loaded = @(Import-NetDiagSiteCsv -CsvPath $ofd.FileName)
+                $grid.Rows.Clear()
+                foreach ($lt in $loaded) {
+                    [void]$grid.Rows.Add("$($lt.Name)", "$($lt.Host)", "$([int]$lt.Port)")
+                }
+                $activeCsv = $ofd.FileName
+                $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
+                $lblBanner.Text = "Loaded CSV ($($loaded.Count) target(s)): $activeCsv"
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show("Failed to read CSV: $($_.Exception.Message)", "Load Site CSV")
+            }
+        }
+        $ofd.Dispose()
+    })
+    $dlg.Controls.Add($btnLoadCsv)
 
     $script:SiteDlgAction  = "Cancel"
     $script:SiteDlgTargets = @()
@@ -6197,17 +6371,17 @@ function Show-SiteConfigForm {
 
     $btnRunPortable = New-Object System.Windows.Forms.Button
     $btnRunPortable.Text     = "Run Test (Portable / No Save)"
-    $btnRunPortable.Location = New-Object System.Drawing.Point(14, 356)
-    $btnRunPortable.Size     = New-Object System.Drawing.Size(185, 30)
+    $btnRunPortable.Location = New-Object System.Drawing.Point(14, 348)
+    $btnRunPortable.Size     = New-Object System.Drawing.Size(190, 30)
     $btnRunPortable.Anchor   = "Bottom,Left"
     $btnRunPortable.Add_Click({
         $parsed = @(& $readGridTargets)
         if ($parsed.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("Add at least one target Host/IP to test.", "Site Config")
+            [System.Windows.Forms.MessageBox]::Show("Add at least one target Host/IP (or load a CSV) to test.", "Site Devices")
             return
         }
         $script:SiteDlgTargets = $parsed
-        $script:SiteDlgName    = $txtSite.Text.Trim()
+        $script:SiteDlgName    = if ($activeCsv) { [System.IO.Path]::GetFileNameWithoutExtension($activeCsv) } else { "Site Devices" }
         $script:SiteDlgAction  = "Run"
         $dlg.DialogResult      = [System.Windows.Forms.DialogResult]::OK
         $dlg.Close()
@@ -6215,31 +6389,37 @@ function Show-SiteConfigForm {
     $dlg.Controls.Add($btnRunPortable)
 
     $btnSave = New-Object System.Windows.Forms.Button
-    $btnSave.Text     = "Save netdiag-site.json"
-    $btnSave.Location = New-Object System.Drawing.Point(208, 356)
-    $btnSave.Size     = New-Object System.Drawing.Size(155, 30)
+    $btnSave.Text     = "Save CSV..."
+    $btnSave.Location = New-Object System.Drawing.Point(214, 348)
+    $btnSave.Size     = New-Object System.Drawing.Size(115, 30)
     $btnSave.Anchor   = "Bottom,Left"
     $btnSave.Add_Click({
         $parsed = @(& $readGridTargets)
-        try {
-            $savedPath = Save-NetDiagSiteConfig `
-                -SiteName $txtSite.Text.Trim() `
-                -CustomTargets $parsed `
-                -ExternalScanPorts $siteCfg.ExternalScanPorts `
-                -VoipSipServer $txtSip.Text.Trim() `
-                -DhcpBaselinePath $siteCfg.DhcpBaselinePath
-            $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
-            $lblBanner.Text = "Saved site config to: $savedPath"
-            Write-OutputBox "Saved site config to: $savedPath" "Blue"
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("Failed to save site config: $($_.Exception.Message)", "Site Config")
+        $sfd = New-Object System.Windows.Forms.SaveFileDialog
+        $sfd.Title    = "Save Site Devices CSV"
+        $sfd.Filter   = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
+        $sfd.FileName = if ($activeCsv) { [System.IO.Path]::GetFileName($activeCsv) } else { "netdiag-site.csv" }
+        if ($activeCsv -and (Test-Path -Path (Split-Path -Path $activeCsv -Parent))) {
+            $sfd.InitialDirectory = Split-Path -Path $activeCsv -Parent
         }
+        if ($sfd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
+            try {
+                $savedPath = Save-NetDiagSiteConfig -CustomTargets $parsed -ConfigPath $sfd.FileName
+                $activeCsv = $savedPath
+                $lblBanner.ForeColor = [System.Drawing.Color]::ForestGreen
+                $lblBanner.Text = "Saved CSV ($($parsed.Count) target(s)) to: $savedPath"
+                Write-OutputBox "Saved site CSV to: $savedPath" "Blue"
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show("Failed to save CSV: $($_.Exception.Message)", "Save Site CSV")
+            }
+        }
+        $sfd.Dispose()
     })
     $dlg.Controls.Add($btnSave)
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text         = "Close"
-    $btnClose.Location     = New-Object System.Drawing.Point(490, 356)
+    $btnClose.Location     = New-Object System.Drawing.Point(500, 348)
     $btnClose.Size         = New-Object System.Drawing.Size(80, 30)
     $btnClose.Anchor       = "Bottom,Right"
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -6544,19 +6724,19 @@ $dhcpRenewItem.Add_Click({ Show-DHCPRenewStabilityDialog })
 $dhcpUtilsMenu.DropDownItems.Add($switchDhcpItem) | Out-Null
 $dhcpUtilsMenu.DropDownItems.Add($dhcpRenewItem)  | Out-Null
 
-# 1e. Optional Site Config submenu (Issue #8 - pre-populated from local discovery, zero-footprint unless saved)
+# 1e. Optional Site Config submenu (Issue #8 - CSV format, verified-only discovery, zero-footprint unless saved)
 $siteConfigMenu = New-Object System.Windows.Forms.ToolStripMenuItem
 $siteConfigMenu.Text = "Optional Site Config"
 
 $configSiteItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$configSiteItem.Text        = "Configure && Run Site Devices..."
-$configSiteItem.ToolTipText = "Opens the Site Config dialog pre-populated with discovered local devices (run portably or save to netdiag-site.json)."
+$configSiteItem.Text        = "Configure && Run Site Devices (CSV)..."
+$configSiteItem.ToolTipText = "Opens the Site Devices CSV dialog pre-populated only with verified working local services (run portably, load any CSV, or save to netdiag-site.csv)."
 $configSiteItem.Add_Click({ Show-SiteConfigForm })
 [void]$script:RunControls.Add($configSiteItem)
 
 $runSiteTestsItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $runSiteTestsItem.Text        = "Run Site Devices Test"
-$runSiteTestsItem.ToolTipText = "Tests saved site targets (or opens the pre-populated Site Config form if none are saved yet)."
+$runSiteTestsItem.ToolTipText = "Tests saved netdiag-site.csv targets (or opens the Site Devices CSV dialog if none are saved yet)."
 $runSiteTestsItem.Add_Click({
     $sc = Get-NetDiagSiteConfig
     if (-not $sc.Exists -or $sc.CustomTargets.Count -eq 0) {
@@ -6573,22 +6753,22 @@ $runSiteTestsItem.Add_Click({
 })
 [void]$script:RunControls.Add($runSiteTestsItem)
 
-$openSiteJsonItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$openSiteJsonItem.Text        = "Edit netdiag-site.json in Notepad"
-$openSiteJsonItem.ToolTipText = "Optional: creates/opens netdiag-site.json directly in Notepad."
-$openSiteJsonItem.Add_Click({
+$openSiteCsvItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$openSiteCsvItem.Text        = "Edit netdiag-site.csv in Notepad"
+$openSiteCsvItem.ToolTipText = "Optional: creates/opens netdiag-site.csv (with only verified working local services, or headers only) in Notepad."
+$openSiteCsvItem.Add_Click({
     try {
         $cfgPath = Initialize-NetDiagSiteConfigFile
-        Write-OutputBox "Site config file: $cfgPath" "Blue"
+        Write-OutputBox "Site CSV file: $cfgPath" "Blue"
         Start-Process -FilePath "notepad.exe" -ArgumentList "`"$cfgPath`""
     } catch {
-        [System.Windows.Forms.MessageBox]::Show("Could not open site config: $($_.Exception.Message)", "Site Config")
+        [System.Windows.Forms.MessageBox]::Show("Could not open site CSV: $($_.Exception.Message)", "Site Config")
     }
 })
 
 $siteConfigMenu.DropDownItems.Add($configSiteItem)   | Out-Null
 $siteConfigMenu.DropDownItems.Add($runSiteTestsItem) | Out-Null
-$siteConfigMenu.DropDownItems.Add($openSiteJsonItem) | Out-Null
+$siteConfigMenu.DropDownItems.Add($openSiteCsvItem)  | Out-Null
 
 # 1f. Flush DNS Cache
 $flushDnsItem = New-Object System.Windows.Forms.ToolStripMenuItem
