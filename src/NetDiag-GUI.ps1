@@ -1,4 +1,4 @@
-# NetDiag v17.4 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.5 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -168,10 +168,18 @@ function Get-NetDiagAppIcon {
     return $null
 }
 
+$script:IsRunningAsAdmin = $false
+try {
+    $curId = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $curPr = New-Object System.Security.Principal.WindowsPrincipal($curId)
+    $script:IsRunningAsAdmin = $curPr.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch { }
+
 $script:AppIcon = Get-NetDiagAppIcon
 
+$adminSuffix = if ($script:IsRunningAsAdmin) { " [Admin]" } else { "" }
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
+$form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)$adminSuffix"
 $form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.StartPosition = "CenterScreen"
@@ -239,6 +247,8 @@ $script:CommandToDiagramNode = @{
     "Invoke-LocalGatewayPingTest"      = "Gateway"
     "Invoke-LatencyJitterTest"         = "Gateway"
     "Invoke-SiteTargetsTest"           = "Gateway"
+    "Invoke-SwitchLLDPTest"            = "Gateway"
+    "Invoke-LANSwitchDiscoveryTest"    = "Gateway"
     "Invoke-DNSServersPerInterfaceTest" = "DNS"
     "Invoke-LocalDNSTest"              = "DNS"
     "Invoke-PublicDNSTest"             = "DNS"
@@ -2030,25 +2040,150 @@ function Show-DonationsDialog {
     $dlg.Dispose()
 }
 
-<#-----------------------------------------Optional Outage Alert Monitor (Issue #14)----------------------------------------#>
+<#-----------------------------------------Optional Outage Alert Monitor (Issue #14, Beta)----------------------------------------#>
 $script:OutageMonitorEnabled = $false
 $script:LastNetworkAvailable = $true
 $script:TrayIcon             = $null
+$script:OutagePopupForm      = $null
 $script:OutageTimer          = New-Object System.Windows.Forms.Timer
-$script:OutageTimer.Interval = 10000
+$script:OutageTimer.Interval = 3000
+
+function Test-NetDiagRealConnectivity {
+    # Checks for at least one active (Up) non-virtual-switch network adapter with an IPv4 gateway or valid non-APIPA IPv4.
+    # Unlike NetworkInterface.GetIsNetworkAvailable(), this ignores Hyper-V vEthernet / WSL / VMnet / VirtualBox switches
+    # so disabling Wi-Fi or unplugging Ethernet on a Hyper-V host immediately triggers an outage alert.
+    try {
+        $nics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+        foreach ($nic in $nics) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+            if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel)   { continue }
+
+            $nName = "$($nic.Name)"
+            $nDesc = "$($nic.Description)"
+            if ($nName -match '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') { continue }
+            if ($nDesc -match 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback|Windows Sandbox|Bluetooth Device') { continue }
+
+            $ipProps = $nic.GetIPProperties()
+            if (-not $ipProps) { continue }
+
+            # Prefer checking for an active IPv4 default gateway (most reliable indicator of real LAN/WAN link)
+            $hasGw = $false
+            foreach ($gw in $ipProps.GatewayAddresses) {
+                if ($gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $gwStr = $gw.Address.ToString()
+                    if ($gwStr -and $gwStr -ne "0.0.0.0") {
+                        $hasGw = $true
+                        break
+                    }
+                }
+            }
+            if ($hasGw) { return $true }
+
+            # Fallback: valid non-APIPA, non-loopback IPv4 on a real interface
+            foreach ($ua in $ipProps.UnicastAddresses) {
+                if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $ipStr = $ua.Address.ToString()
+                    if ($ipStr -and $ipStr -notlike "169.254.*" -and $ipStr -notlike "127.*" -and $ipStr -ne "0.0.0.0") {
+                        return $true
+                    }
+                }
+            }
+        }
+        return $false
+    } catch {
+        return $true
+    }
+}
+
+function Show-OutageAlertPopup {
+    param([string]$Timestamp)
+    try {
+        if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+            $script:OutagePopupForm.BringToFront()
+            return
+        }
+
+        $pop = New-Object System.Windows.Forms.Form
+        $pop.Text            = "NetDiag Outage Alert"
+        $pop.Size            = New-Object System.Drawing.Size(360, 145)
+        $pop.FormBorderStyle = "FixedToolWindow"
+        $pop.TopMost         = $true
+        $pop.ShowInTaskbar   = $true
+        $pop.StartPosition   = "Manual"
+        $pop.BackColor       = [System.Drawing.Color]::FromArgb(255, 248, 238)
+        if ($script:AppIcon) { $pop.Icon = $script:AppIcon }
+
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $pop.Location = New-Object System.Drawing.Point(($wa.Right - $pop.Width - 14), ($wa.Bottom - $pop.Height - 14))
+
+        $lblHdr = New-Object System.Windows.Forms.Label
+        $lblHdr.Text      = "Network Disconnected ($Timestamp)"
+        $lblHdr.Font      = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+        $lblHdr.ForeColor = [System.Drawing.Color]::Firebrick
+        $lblHdr.Location  = New-Object System.Drawing.Point(14, 12)
+        $lblHdr.AutoSize  = $true
+        $pop.Controls.Add($lblHdr)
+
+        $lblBody = New-Object System.Windows.Forms.Label
+        $lblBody.Text     = "No active physical/Wi-Fi network adapter or default gateway was detected."
+        $lblBody.Location = New-Object System.Drawing.Point(14, 36)
+        $lblBody.Size     = New-Object System.Drawing.Size(324, 34)
+        $pop.Controls.Add($lblBody)
+
+        $btnDiag = New-Object System.Windows.Forms.Button
+        $btnDiag.Text     = "Run Diagnostics"
+        $btnDiag.Location = New-Object System.Drawing.Point(14, 76)
+        $btnDiag.Size     = New-Object System.Drawing.Size(125, 28)
+        $btnDiag.Add_Click({
+            $pop.Close()
+            $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+            $form.Activate()
+            if (-not $script:RunState.IsRunning) {
+                Start-SuiteRun
+            }
+        })
+        $pop.Controls.Add($btnDiag)
+
+        $btnDismiss = New-Object System.Windows.Forms.Button
+        $btnDismiss.Text     = "Dismiss"
+        $btnDismiss.Location = New-Object System.Drawing.Point(258, 76)
+        $btnDismiss.Size     = New-Object System.Drawing.Size(80, 28)
+        $btnDismiss.Add_Click({ $pop.Close() })
+        $pop.Controls.Add($btnDismiss)
+
+        $pop.Add_FormClosed({ $script:OutagePopupForm = $null })
+        $script:OutagePopupForm = $pop
+        $pop.Show()
+    } catch { }
+}
 
 $script:OutageTimer.Add_Tick({
     if (-not $script:OutageMonitorEnabled) { return }
     try {
-        $isAvail = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+        $isAvail = Test-NetDiagRealConnectivity
+        $nowStr  = Get-Date -Format "HH:mm:ss"
+
         if ($script:LastNetworkAvailable -and -not $isAvail) {
             if ($script:TrayIcon) {
                 $script:TrayIcon.BalloonTipTitle = "NetDiag: Network Disconnected"
-                $script:TrayIcon.BalloonTipText  = "Network connectivity was lost. Click here to run NetDiag diagnostics."
+                $script:TrayIcon.BalloonTipText  = "Network connectivity was lost at $nowStr. Click here to run NetDiag diagnostics."
                 $script:TrayIcon.BalloonTipIcon  = [System.Windows.Forms.ToolTipIcon]::Warning
                 $script:TrayIcon.ShowBalloonTip(8000)
             }
-            Write-OutputBox "[$(Get-Date -Format 'HH:mm:ss')] Outage Monitor: Network connectivity lost." "DarkOrange"
+            Show-OutageAlertPopup -Timestamp $nowStr
+            Write-OutputBox "[$nowStr] Outage Monitor: Network connectivity lost." "DarkOrange"
+        } elseif (-not $script:LastNetworkAvailable -and $isAvail) {
+            if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+                try { $script:OutagePopupForm.Close() } catch { }
+            }
+            if ($script:TrayIcon) {
+                $script:TrayIcon.BalloonTipTitle = "NetDiag: Network Restored"
+                $script:TrayIcon.BalloonTipText  = "Network connectivity was restored at $nowStr."
+                $script:TrayIcon.BalloonTipIcon  = [System.Windows.Forms.ToolTipIcon]::Info
+                $script:TrayIcon.ShowBalloonTip(5000)
+            }
+            Write-OutputBox "[$nowStr] Outage Monitor: Network connectivity restored." "Green"
         }
         $script:LastNetworkAvailable = $isAvail
     } catch { }
@@ -2058,11 +2193,7 @@ function Set-OutageMonitorEnabled {
     param([bool]$Enabled)
     $script:OutageMonitorEnabled = $Enabled
     if ($Enabled) {
-        try {
-            $script:LastNetworkAvailable = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
-        } catch {
-            $script:LastNetworkAvailable = $true
-        }
+        $script:LastNetworkAvailable = Test-NetDiagRealConnectivity
         if (-not $script:TrayIcon) {
             $script:TrayIcon         = New-Object System.Windows.Forms.NotifyIcon
             $script:TrayIcon.Icon    = if ($script:AppIcon) { $script:AppIcon } else { [System.Drawing.SystemIcons]::Information }
@@ -2079,9 +2210,16 @@ function Set-OutageMonitorEnabled {
             $script:TrayIcon.Visible = $true
         }
         $script:OutageTimer.Start()
-        Write-OutputBox "Outage Alert Monitor enabled (checks connectivity every 10s; notifies on disconnect)." "Blue"
+        $initState = if ($script:LastNetworkAvailable) { "Online" } else { "Offline" }
+        Write-OutputBox "Outage Alert Monitor enabled (checks physical/Wi-Fi adapters every 3s, ignoring virtual switches; current state: $initState)." "Blue"
+        if (-not $script:LastNetworkAvailable) {
+            Show-OutageAlertPopup -Timestamp (Get-Date -Format "HH:mm:ss")
+        }
     } else {
         $script:OutageTimer.Stop()
+        if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+            try { $script:OutagePopupForm.Close() } catch { }
+        }
         if ($script:TrayIcon) {
             $script:TrayIcon.Visible = $false
         }
@@ -2296,10 +2434,10 @@ foreach ($tc in $threadChoices) {
     $script:ThreadMenuItems += $item
 }
 
-# 1i. Optional Outage Alert Monitor toggle (Issue #14)
+# 1i. Optional Outage Alert Monitor toggle (Issue #14 - moved under Beta Tests for field testing)
 $outageMonitorItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $outageMonitorItem.Text        = "Outage Alert Monitor (Notify on Disconnect)"
-$outageMonitorItem.ToolTipText = "Optional background monitor: shows a clickable notification if network connectivity drops."
+$outageMonitorItem.ToolTipText = "Monitors physical/Wi-Fi connectivity every 3s (ignoring Hyper-V/virtual switches) and displays a clickable alert popup + tray notification on disconnect."
 $outageMonitorItem.Checked     = $false
 $outageMonitorItem.Add_Click({
     param($sender, $e)
@@ -2308,17 +2446,59 @@ $outageMonitorItem.Add_Click({
     Set-OutageMonitorEnabled -Enabled $nextState
 })
 
+# 1j. Admin-Only Beta Tests submenu (LLDP/LLDP-MED/CDP, LAN Switch Discovery, Network Tools, Outage Alert Monitor)
+$betaTestsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaTestsMenu.Text        = "Beta Tests (Admin)"
+$betaTestsMenu.ToolTipText = "Field-testing features visible only when NetDiag is run as Administrator."
+
+$betaLldpItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaLldpItem.Text        = "Discover Connected Switch (LLDP / LLDP-MED / CDP)"
+$betaLldpItem.ToolTipText = "Captures L2 LLDP, LLDP-MED (Voice VLAN & PoE), and Cisco CDP advertisements on wired Ethernet (~33-64s; cancelable)."
+$betaLldpItem.Add_Click({
+    $task = @{ Name = "Switch Discovery (LLDP/CDP)"; Group = "Beta"; Command = "Invoke-SwitchLLDPTest" }
+    Start-DiagnosticRun `
+        -RunTitle "Switch Discovery (LLDP/CDP)" `
+        -HeaderText "=== [BETA] Listening for LLDP / LLDP-MED / CDP Switch Advertisements (~33-64s; click Cancel to stop early) ===" `
+        -Phases @(,@($task)) `
+        -QueuedCommands @("Invoke-SwitchLLDPTest") `
+        -TotalTaskCount 1 `
+        -UseSharedContext $true
+})
+[void]$script:RunControls.Add($betaLldpItem)
+
+$betaLanSwitchItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaLanSwitchItem.Text        = "Discover LAN Switches && Network Gear"
+$betaLanSwitchItem.ToolTipText = "Fast parallel LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
+$betaLanSwitchItem.Add_Click({
+    $task = @{ Name = "LAN Switch Discovery"; Group = "Beta"; Command = "Invoke-LANSwitchDiscoveryTest" }
+    Start-DiagnosticRun `
+        -RunTitle "LAN Switch Discovery" `
+        -HeaderText "=== [BETA] Scanning Local Network for Switches & Network Gear ===" `
+        -Phases @(,@($task)) `
+        -QueuedCommands @("Invoke-LANSwitchDiscoveryTest") `
+        -TotalTaskCount 1 `
+        -UseSharedContext $false
+})
+[void]$script:RunControls.Add($betaLanSwitchItem)
+
+$betaTestsMenu.DropDownItems.Add($betaLldpItem)      | Out-Null
+$betaTestsMenu.DropDownItems.Add($betaLanSwitchItem) | Out-Null
+$betaTestsMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+$betaTestsMenu.DropDownItems.Add($networkToolsMenu)  | Out-Null
+$betaTestsMenu.DropDownItems.Add($outageMonitorItem) | Out-Null
+
 $advancedMenu.DropDownItems.Add($runAllAdvItem)       | Out-Null
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($individualTestsMenu) | Out-Null
-$advancedMenu.DropDownItems.Add($networkToolsMenu)    | Out-Null
 $advancedMenu.DropDownItems.Add($dhcpUtilsMenu)       | Out-Null
 $advancedMenu.DropDownItems.Add($siteConfigMenu)      | Out-Null
+if ($script:IsRunningAsAdmin) {
+    $advancedMenu.DropDownItems.Add($betaTestsMenu)   | Out-Null
+}
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($flushDnsItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($ipConfigItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($threadsMenu)         | Out-Null
-$advancedMenu.DropDownItems.Add($outageMonitorItem)   | Out-Null
 
 # 1j. Conditional Install NetDiag menu item (ONLY displayed if NetDiag is NOT installed)
 $script:InstallSeparator = New-Object System.Windows.Forms.ToolStripSeparator
@@ -2491,6 +2671,7 @@ $form.Add_FormClosed({
     try { $script:OutageTimer.Stop(); $script:OutageTimer.Dispose() } catch { }
     try { if ($script:TrayIcon) { $script:TrayIcon.Visible = $false; $script:TrayIcon.Dispose() } } catch { }
     try { if ($script:PopOutForm -and -not $script:PopOutForm.IsDisposed) { $script:PopOutForm.Close() } } catch { }
+    try { if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) { $script:OutagePopupForm.Close() } } catch { }
     foreach ($fnt in @($script:FontRegular, $script:FontBold, $script:FontUnderline, $script:FontBoldUnderline, $script:DiagramTitleFont, $script:DiagramSubFont)) {
         try { if ($fnt) { $fnt.Dispose() } } catch { }
     }

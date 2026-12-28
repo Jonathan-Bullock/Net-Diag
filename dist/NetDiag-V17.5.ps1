@@ -1,4 +1,4 @@
-﻿# NetDiag v17.4 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.5 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -442,7 +442,7 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.4"
+$script:NetDiagVersion = "17.5"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -730,6 +730,36 @@ function Get-NetDiagTestRegistry {
             Description            = "Scans common external TCP ports on the WAN IP or a custom host."
         },
 
+        # ---------------- Beta Tests (Admin-Only Field Testing) ----------------
+        [PSCustomObject]@{
+            Id                     = "SwitchLLDP"
+            Name                   = "Switch Discovery (LLDP/CDP)"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-SwitchLLDPTest"
+            File                   = "Test-SwitchLLDP.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA / Admin] Captures L2 LLDP, LLDP-MED (Voice VLAN & PoE), and Cisco CDP advertisements on wired Ethernet."
+        },
+        [PSCustomObject]@{
+            Id                     = "LANSwitchDiscovery"
+            Name                   = "LAN Switch Discovery"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-LANSwitchDiscoveryTest"
+            File                   = "Test-LANSwitchDiscovery.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA] Fast LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
+        },
+
         # ---------------- Utility ----------------
         [PSCustomObject]@{
             Id                     = "IPConfig"
@@ -754,7 +784,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.4")
+    param([string]$Version = "17.5")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -773,7 +803,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.4")
+    param([string]$Version = "17.5")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -850,7 +880,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.4",
+        [string]$Version = "17.5",
         [string]$ScriptRoot = $null
     )
 
@@ -891,7 +921,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.4",
+        [string]$Version = "17.5",
         [string]$SourceExePath = $null
     )
 
@@ -3051,7 +3081,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.4"
+            $req.UserAgent = "NetDiag/17.5"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3544,7 +3574,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.4`r`n" +
+                "User-Agent: NetDiag/17.5`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -4542,6 +4572,902 @@ function Invoke-ExternalPortScanTest {
     }
 }
 
+# --- Source: src/Tests/Test-SwitchLLDP.ps1 ---
+# NetDiag v17.5 - Connected Switch Discovery via LLDP / LLDP-MED / CDP (Beta, Requires Admin)
+# Pure PowerShell zero-dependency L2 capture using Windows built-in NetEventPacketCapture
+# (New-NetEventSession / Add-NetEventPacketCaptureProvider) with raw TLV decoding for:
+#   - LLDP (IEEE 802.1AB): System Name, Management IP, Port ID/Desc, Capabilities, PVID/VLAN Name
+#   - LLDP-MED (TIA-1057): Voice VLAN / Network Policy, Extended PoE Power/Source, Model/Serial/Firmware
+#   - CDP (Cisco Discovery Protocol): Device ID, Management IP, Port ID, Platform, Native & VoIP VLAN, Duplex
+
+function Invoke-SwitchLLDPTest {
+    param(
+        [int]$TimeoutSeconds = 64,
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lines = New-Object System.Collections.ArrayList
+
+    # 1. Check Administrator privileges
+    $isAdmin = $false
+    try {
+        $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $pr = New-Object System.Security.Principal.WindowsPrincipal($id)
+        $isAdmin = $pr.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { }
+
+    if (-not $isAdmin) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Switch Discovery (LLDP/CDP)"
+            Group      = "Beta"
+            Passed     = $false
+            HasWarning = $true
+            Skipped    = $true
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = @()
+            Lines      = @(@{ Text = "Switch Discovery (LLDP / LLDP-MED / CDP): SKIPPED`r`n - Administrator privileges are required to capture L2 LLDP/CDP frames."; Color = "DarkOrange" })
+        }
+    }
+
+    # Check active wired Ethernet adapters (LLDP/CDP normally only arrive on wired Ethernet ports)
+    $wiredAdapters = @()
+    try {
+        $upAll = if ($Context -and $Context.ContainsKey("UpAdapters")) {
+            @($Context.UpAdapters)
+        } else {
+            @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq "Up" })
+        }
+        $wiredAdapters = @($upAll | Where-Object {
+            $n = "$($_.Name)"; $d = "$($_.InterfaceDescription)"
+            ($n -notmatch 'Wi-Fi|Wireless|^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') -and
+            ($d -notmatch 'Wi-Fi|Wireless|802\.11|Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback')
+        })
+    } catch { }
+
+    if (-not (Get-Command -Name "New-NetEventSession" -ErrorAction SilentlyContinue)) {
+        $sw.Stop()
+        return [PSCustomObject]@{
+            Name       = "Switch Discovery (LLDP/CDP)"
+            Group      = "Beta"
+            Passed     = $false
+            HasWarning = $true
+            Skipped    = $true
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = @()
+            Lines      = @(@{ Text = "Switch Discovery (LLDP / LLDP-MED / CDP): SKIPPED`r`n - Windows NetEventPacketCapture cmdlets are unavailable on this OS."; Color = "DarkOrange" })
+        }
+    }
+
+    function ConvertFrom-BigEndianUInt16 {
+        param([byte[]]$Buf, [int]$Idx)
+        return ([int]$Buf[$Idx] -shl 8) -bor [int]$Buf[$Idx + 1]
+    }
+
+    function Format-MacBytes {
+        param([byte[]]$Buf, [int]$Idx, [int]$Len)
+        $parts = New-Object System.Collections.ArrayList
+        for ($k = 0; $k -lt $Len -and ($Idx + $k) -lt $Buf.Length; $k++) {
+            [void]$parts.Add(("{0:X2}" -f $Buf[$Idx + $k]))
+        }
+        return ($parts -join ":")
+    }
+
+    function Get-CleanAscii {
+        param([byte[]]$Buf, [int]$Idx, [int]$Len)
+        if ($Len -le 0 -or $Idx -ge $Buf.Length) { return "" }
+        $actual = [Math]::Min($Len, ($Buf.Length - $Idx))
+        $str = [System.Text.Encoding]::UTF8.GetString($Buf, $Idx, $actual)
+        return ($str -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '').Trim()
+    }
+
+    function Parse-LldpFrame {
+        param([byte[]]$Frame, [int]$Offset)
+
+        $info = [ordered]@{
+            Protocol       = "LLDP"
+            SystemName     = ""
+            ManagementIPs  = New-Object System.Collections.ArrayList
+            PortId         = ""
+            PortDesc       = ""
+            ChassisId      = ""
+            SystemDesc     = ""
+            Capabilities   = ""
+            NativeVlan     = ""
+            VlanNames      = New-Object System.Collections.ArrayList
+            VoiceVlan      = ""
+            PoeInfo        = ""
+            Model          = ""
+            Firmware       = ""
+            Serial         = ""
+            Manufacturer   = ""
+        }
+
+        $pos = $Offset
+        while (($pos + 2) -le $Frame.Length) {
+            $tlvHdr  = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $pos
+            $tlvType = ($tlvHdr -shr 9) -band 0x7F
+            $tlvLen  = $tlvHdr -band 0x1FF
+            $pos    += 2
+
+            if ($tlvType -eq 0) { break }
+            if (($pos + $tlvLen) -gt $Frame.Length) { break }
+
+            switch ($tlvType) {
+                1 { # Chassis ID
+                    if ($tlvLen -ge 2) {
+                        $sub = $Frame[$pos]
+                        if ($sub -eq 4 -and $tlvLen -eq 7) {
+                            $info.ChassisId = Format-MacBytes -Buf $Frame -Idx ($pos + 1) -Len 6
+                        } elseif ($sub -eq 5 -and $tlvLen -ge 6 -and $Frame[$pos + 1] -eq 1) {
+                            $info.ChassisId = "$($Frame[$pos+2]).$($Frame[$pos+3]).$($Frame[$pos+4]).$($Frame[$pos+5])"
+                        } else {
+                            $info.ChassisId = Get-CleanAscii -Buf $Frame -Idx ($pos + 1) -Len ($tlvLen - 1)
+                        }
+                    }
+                }
+                2 { # Port ID
+                    if ($tlvLen -ge 2) {
+                        $sub = $Frame[$pos]
+                        if ($sub -eq 3 -and $tlvLen -eq 7) {
+                            $info.PortId = Format-MacBytes -Buf $Frame -Idx ($pos + 1) -Len 6
+                        } else {
+                            $info.PortId = Get-CleanAscii -Buf $Frame -Idx ($pos + 1) -Len ($tlvLen - 1)
+                        }
+                    }
+                }
+                4 { $info.PortDesc   = Get-CleanAscii -Buf $Frame -Idx $pos -Len $tlvLen }
+                5 { $info.SystemName = Get-CleanAscii -Buf $Frame -Idx $pos -Len $tlvLen }
+                6 {
+                    $descRaw = (Get-CleanAscii -Buf $Frame -Idx $pos -Len $tlvLen) -replace '\r?\n', ' '
+                    $info.SystemDesc = if ($descRaw.Length -gt 120) { $descRaw.Substring(0, 117) + "..." } else { $descRaw }
+                }
+                7 { # System Capabilities (enabled bits in bytes 2..3)
+                    if ($tlvLen -ge 4) {
+                        $enBits = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx ($pos + 2)
+                        $caps = New-Object System.Collections.ArrayList
+                        if ($enBits -band 0x0004) { [void]$caps.Add("Switch/Bridge") }
+                        if ($enBits -band 0x0008) { [void]$caps.Add("WLAN AP") }
+                        if ($enBits -band 0x0010) { [void]$caps.Add("Router") }
+                        if ($enBits -band 0x0020) { [void]$caps.Add("Telephone") }
+                        if ($enBits -band 0x0080) { [void]$caps.Add("Station") }
+                        $info.Capabilities = ($caps -join ", ")
+                    }
+                }
+                8 { # Management Address
+                    if ($tlvLen -ge 6) {
+                        $addrStrLen = $Frame[$pos]
+                        $addrSub    = $Frame[$pos + 1]
+                        if ($addrSub -eq 1 -and $addrStrLen -eq 5 -and ($pos + 6) -le $Frame.Length) {
+                            $ipStr = "$($Frame[$pos+2]).$($Frame[$pos+3]).$($Frame[$pos+4]).$($Frame[$pos+5])"
+                            if ($info.ManagementIPs -notcontains $ipStr) { [void]$info.ManagementIPs.Add($ipStr) }
+                        } elseif ($addrSub -eq 2 -and $addrStrLen -eq 17 -and ($pos + 18) -le $Frame.Length) {
+                            $ipBytes = New-Object byte[] 16
+                            [Array]::Copy($Frame, $pos + 2, $ipBytes, 0, 16)
+                            $ip6 = (New-Object System.Net.IPAddress(,$ipBytes)).ToString()
+                            if ($info.ManagementIPs -notcontains $ip6) { [void]$info.ManagementIPs.Add($ip6) }
+                        }
+                    }
+                }
+                127 { # Organizationally Specific (IEEE 802.1 / LLDP-MED)
+                    if ($tlvLen -ge 4) {
+                        $oui = "{0:X2}-{1:X2}-{2:X2}" -f $Frame[$pos], $Frame[$pos + 1], $Frame[$pos + 2]
+                        $orgSub = $Frame[$pos + 3]
+                        $dOff   = $pos + 4
+                        $dLen   = $tlvLen - 4
+
+                        if ($oui -eq "00-80-C2") {
+                            if ($orgSub -eq 1 -and $dLen -ge 2) {
+                                $pvid = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $dOff
+                                if ($pvid -gt 0) { $info.NativeVlan = "$pvid" }
+                            } elseif ($orgSub -eq 3 -and $dLen -ge 4) {
+                                $vid   = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $dOff
+                                $vnLen = $Frame[$dOff + 2]
+                                $vName = Get-CleanAscii -Buf $Frame -Idx ($dOff + 3) -Len $vnLen
+                                if ($vid -gt 0) {
+                                    $vEntry = if ($vName) { "$vid ($vName)" } else { "$vid" }
+                                    if ($info.VlanNames -notcontains $vEntry) { [void]$info.VlanNames.Add($vEntry) }
+                                }
+                            }
+                        } elseif ($oui -eq "00-12-BB") {
+                            # LLDP-MED (TIA-1057)
+                            $info.Protocol = "LLDP-MED"
+                            switch ($orgSub) {
+                                2 { # Network Policy (Voice VLAN)
+                                    if ($dLen -ge 4) {
+                                        $appType = $Frame[$dOff]
+                                        $b1 = [int]$Frame[$dOff + 1]
+                                        $b2 = [int]$Frame[$dOff + 2]
+                                        $b3 = [int]$Frame[$dOff + 3]
+                                        $unknownFlag = ($b1 -band 0x80) -ne 0
+                                        $taggedFlag  = ($b1 -band 0x40) -ne 0
+                                        $vlanId      = (($b1 -band 0x1F) -shl 7) -bor (($b2 -shr 1) -band 0x7F)
+                                        $dscp        = $b3 -band 0x3F
+                                        if ($appType -eq 1 -and -not $unknownFlag -and $vlanId -gt 0) {
+                                            $tagTxt = if ($taggedFlag) { "Tagged" } else { "Untagged" }
+                                            $info.VoiceVlan = "VLAN $vlanId ($tagTxt, DSCP $dscp)"
+                                        }
+                                    }
+                                }
+                                4 { # Extended Power-via-MDI (PoE)
+                                    if ($dLen -ge 3) {
+                                        $pwrFlags = $Frame[$dOff]
+                                        $pwrType  = ($pwrFlags -shr 6) -band 0x03
+                                        $pwrVal   = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx ($dOff + 1)
+                                        $watts    = [Math]::Round($pwrVal / 10.0, 1)
+                                        $typeLbl  = switch ($pwrType) { 0 { "PSE" } 1 { "PD" } default { "PoE" } }
+                                        $info.PoeInfo = "$typeLbl ${watts}W"
+                                    }
+                                }
+                                6  { $info.Firmware     = Get-CleanAscii -Buf $Frame -Idx $dOff -Len $dLen }
+                                8  { $info.Serial       = Get-CleanAscii -Buf $Frame -Idx $dOff -Len $dLen }
+                                9  { $info.Manufacturer = Get-CleanAscii -Buf $Frame -Idx $dOff -Len $dLen }
+                                10 { $info.Model        = Get-CleanAscii -Buf $Frame -Idx $dOff -Len $dLen }
+                            }
+                        }
+                    }
+                }
+            }
+            $pos += $tlvLen
+        }
+
+        if ($info.SystemName -or $info.PortId -or $info.ManagementIPs.Count -gt 0) {
+            return [PSCustomObject]$info
+        }
+        return $null
+    }
+
+    function Parse-CdpFrame {
+        param([byte[]]$Frame, [int]$Offset)
+        # Skip 4-byte CDP header (version, ttl, checksum)
+        $pos = $Offset + 4
+        if ($pos -ge $Frame.Length) { return $null }
+
+        $info = [ordered]@{
+            Protocol       = "CDP"
+            SystemName     = ""
+            ManagementIPs  = New-Object System.Collections.ArrayList
+            PortId         = ""
+            PortDesc       = ""
+            ChassisId      = ""
+            SystemDesc     = ""
+            Capabilities   = ""
+            NativeVlan     = ""
+            VlanNames      = New-Object System.Collections.ArrayList
+            VoiceVlan      = ""
+            PoeInfo        = ""
+            Model          = ""
+            Firmware       = ""
+            Serial         = ""
+            Manufacturer   = "Cisco"
+        }
+
+        while (($pos + 4) -le $Frame.Length) {
+            $tType = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $pos
+            $tLen  = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx ($pos + 2)
+            if ($tLen -lt 4 -or ($pos + $tLen) -gt $Frame.Length) { break }
+            $vOff  = $pos + 4
+            $vLen  = $tLen - 4
+
+            switch ($tType) {
+                0x0001 { $info.SystemName = Get-CleanAscii -Buf $Frame -Idx $vOff -Len $vLen }
+                0x0002 { # Addresses
+                    if ($vLen -ge 4) {
+                        $aPos = $vOff + 4
+                        $aEnd = $vOff + $vLen
+                        while (($aPos + 4) -le $aEnd) {
+                            $pType = $Frame[$aPos]
+                            $pLen  = $Frame[$aPos + 1]
+                            $aPos += 2
+                            if (($aPos + $pLen + 2) -gt $aEnd) { break }
+                            $isIpv4 = ($pType -eq 1 -and $pLen -eq 1 -and $Frame[$aPos] -eq 0xCC)
+                            $aPos += $pLen
+                            $addrLen = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $aPos
+                            $aPos += 2
+                            if ($isIpv4 -and $addrLen -eq 4 -and ($aPos + 4) -le $aEnd) {
+                                $ipStr = "$($Frame[$aPos]).$($Frame[$aPos+1]).$($Frame[$aPos+2]).$($Frame[$aPos+3])"
+                                if ($info.ManagementIPs -notcontains $ipStr) { [void]$info.ManagementIPs.Add($ipStr) }
+                            }
+                            $aPos += $addrLen
+                        }
+                    }
+                }
+                0x0016 { # Management Address (same encoding as 0x0002)
+                    if ($vLen -ge 4) {
+                        $aPos = $vOff + 4
+                        $aEnd = $vOff + $vLen
+                        while (($aPos + 4) -le $aEnd) {
+                            $pType = $Frame[$aPos]
+                            $pLen  = $Frame[$aPos + 1]
+                            $aPos += 2
+                            if (($aPos + $pLen + 2) -gt $aEnd) { break }
+                            $isIpv4 = ($pType -eq 1 -and $pLen -eq 1 -and $Frame[$aPos] -eq 0xCC)
+                            $aPos += $pLen
+                            $addrLen = ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $aPos
+                            $aPos += 2
+                            if ($isIpv4 -and $addrLen -eq 4 -and ($aPos + 4) -le $aEnd) {
+                                $ipStr = "$($Frame[$aPos]).$($Frame[$aPos+1]).$($Frame[$aPos+2]).$($Frame[$aPos+3])"
+                                if ($info.ManagementIPs -notcontains $ipStr) { [void]$info.ManagementIPs.Add($ipStr) }
+                            }
+                            $aPos += $addrLen
+                        }
+                    }
+                }
+                0x0003 { $info.PortId = Get-CleanAscii -Buf $Frame -Idx $vOff -Len $vLen }
+                0x0004 { # Capabilities (4-byte bitmask)
+                    if ($vLen -ge 4) {
+                        $cMask = ([int]$Frame[$vOff] -shl 24) -bor ([int]$Frame[$vOff+1] -shl 16) -bor ([int]$Frame[$vOff+2] -shl 8) -bor [int]$Frame[$vOff+3]
+                        $caps = New-Object System.Collections.ArrayList
+                        if ($cMask -band 0x01) { [void]$caps.Add("Router") }
+                        if ($cMask -band 0x08) { [void]$caps.Add("Switch") }
+                        if ($cMask -band 0x10) { [void]$caps.Add("Host") }
+                        if ($cMask -band 0x20) { [void]$caps.Add("IGMP") }
+                        $info.Capabilities = ($caps -join ", ")
+                    }
+                }
+                0x0005 {
+                    $verFirst = ((Get-CleanAscii -Buf $Frame -Idx $vOff -Len $vLen) -split '\r?\n')[0]
+                    $info.SystemDesc = if ($verFirst.Length -gt 120) { $verFirst.Substring(0, 117) + "..." } else { $verFirst }
+                }
+                0x0006 { $info.Model = Get-CleanAscii -Buf $Frame -Idx $vOff -Len $vLen }
+                0x000A { if ($vLen -ge 2) { $info.NativeVlan = "$(ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx $vOff)" } }
+                0x000E { if ($vLen -ge 3) { $info.VoiceVlan = "VLAN $(ConvertFrom-BigEndianUInt16 -Buf $Frame -Idx ($vOff + 1))" } }
+            }
+            $pos += $tLen
+        }
+
+        if ($info.SystemName -or $info.PortId -or $info.ManagementIPs.Count -gt 0) {
+            return [PSCustomObject]$info
+        }
+        return $null
+    }
+
+    function Read-CapturedNeighborsFromEtl {
+        param([string]$EtlFile)
+        $found = New-Object System.Collections.ArrayList
+        $seen  = New-Object System.Collections.Generic.HashSet[string]
+        if (-not (Test-Path -Path $EtlFile)) { return $found.ToArray() }
+
+        $events = @(Get-WinEvent -Path $EtlFile -Oldest -ErrorAction SilentlyContinue)
+        foreach ($ev in $events) {
+            $raw = $null
+            foreach ($prop in $ev.Properties) {
+                if ($prop.Value -is [byte[]] -and $prop.Value.Length -ge 20) {
+                    $raw = [byte[]]$prop.Value
+                }
+            }
+            if (-not $raw) { continue }
+
+            $dstMac = Format-MacBytes -Buf $raw -Idx 0 -Len 6
+            $ethOff = 12
+            if (($ethOff + 2) -gt $raw.Length) { continue }
+            $ethType = ConvertFrom-BigEndianUInt16 -Buf $raw -Idx $ethOff
+            $payloadOff = 14
+            if ($ethType -eq 0x8100 -and ($ethOff + 6) -le $raw.Length) {
+                $ethType    = ConvertFrom-BigEndianUInt16 -Buf $raw -Idx ($ethOff + 4)
+                $payloadOff = 18
+            }
+
+            $parsed = $null
+            if ($ethType -eq 0x88CC) {
+                $parsed = Parse-LldpFrame -Frame $raw -Offset $payloadOff
+            } elseif ($dstMac -eq "01:00:0C:CC:CC:CC" -and ($payloadOff + 12) -le $raw.Length) {
+                # Verify LLC/SNAP Cisco CDP signature: AA AA 03 00 00 0C 20 00
+                if ($raw[$payloadOff] -eq 0xAA -and $raw[$payloadOff+1] -eq 0xAA -and $raw[$payloadOff+2] -eq 0x03 -and
+                    $raw[$payloadOff+6] -eq 0x20 -and $raw[$payloadOff+7] -eq 0x00) {
+                    $parsed = Parse-CdpFrame -Frame $raw -Offset ($payloadOff + 8)
+                }
+            }
+
+            if ($parsed) {
+                $sig = "$($parsed.Protocol)|$($parsed.SystemName)|$($parsed.PortId)|$(($parsed.ManagementIPs -join ','))"
+                if ($seen.Add($sig)) {
+                    [void]$found.Add($parsed)
+                }
+            }
+        }
+        return $found.ToArray()
+    }
+
+    # Two-phase listen: 33s pass (catches standard 30s LLDP quickly), then optional 31s pass for 60s CDP
+    $passDurations = if ($TimeoutSeconds -gt 35) { @(33, [Math]::Max(5, ($TimeoutSeconds - 33))) } else { @($TimeoutSeconds) }
+    $neighbors     = @()
+    $captureError  = $null
+
+    foreach ($passSec in $passDurations) {
+        if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+        if ($neighbors.Count -gt 0) { break }
+
+        $sessName = "NetDiagLLDP_" + ([Guid]::NewGuid().ToString("N").Substring(0, 8))
+        $etlPath  = Join-Path $env:TEMP "$sessName.etl"
+
+        try {
+            Remove-NetEventSession -Name $sessName -ErrorAction SilentlyContinue | Out-Null
+            New-NetEventSession -Name $sessName -LocalFilePath $etlPath -CaptureMode SaveToFile -ErrorAction Stop | Out-Null
+            Add-NetEventPacketCaptureProvider -SessionName $sessName -CaptureType Physical -TruncationLength 1514 -LinkLayerAddress @("01-80-C2-00-00-0E", "01-80-C2-00-00-03", "01-80-C2-00-00-00", "01-00-0C-CC-CC-CC") -ErrorAction Stop | Out-Null
+            Start-NetEventSession -Name $sessName -ErrorAction Stop | Out-Null
+
+            $passSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($passSw.Elapsed.TotalSeconds -lt $passSec) {
+                if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+                Start-Sleep -Milliseconds 250
+            }
+
+            Stop-NetEventSession -Name $sessName -ErrorAction SilentlyContinue | Out-Null
+            Remove-NetEventSession -Name $sessName -ErrorAction SilentlyContinue | Out-Null
+
+            if (-not ($CancelFlag -and $CancelFlag.Cancelled)) {
+                $neighbors = @(Read-CapturedNeighborsFromEtl -EtlFile $etlPath)
+            }
+        } catch {
+            $captureError = $_.Exception.Message
+            try { Stop-NetEventSession -Name $sessName -ErrorAction SilentlyContinue | Out-Null } catch { }
+            try { Remove-NetEventSession -Name $sessName -ErrorAction SilentlyContinue | Out-Null } catch { }
+            break
+        } finally {
+            Remove-Item -Path $etlPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+
+    if ($captureError) {
+        return [PSCustomObject]@{
+            Name       = "Switch Discovery (LLDP/CDP)"
+            Group      = "Beta"
+            Passed     = $false
+            HasWarning = $true
+            Skipped    = $false
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = @()
+            Lines      = @(
+                @{ Text = "Switch Discovery (LLDP / LLDP-MED / CDP) (${elapsedSec}s) [BETA]:"; Color = "Red"; Bold = $true },
+                @{ Text = " - Capture error: $captureError`r`n - Note: Only one Windows NDIS Packet Capture session can run at a time."; Color = "Red" }
+            )
+        }
+    }
+
+    if ($neighbors.Count -gt 0) {
+        [void]$lines.Add(@{ Text = "Switch Discovery (LLDP / LLDP-MED / CDP) (${elapsedSec}s) [BETA]:"; Color = "Green"; Bold = $true })
+        foreach ($n in $neighbors) {
+            $ipText = if ($n.ManagementIPs.Count -gt 0) { ($n.ManagementIPs -join ", ") } else { "(Not advertised in frame)" }
+            $blk  = " - [$($n.Protocol)] Switch: $(if ($n.SystemName) { $n.SystemName } else { '(Unnamed)' })`r`n"
+            $blk += "   - Management IP: $ipText`r`n"
+            if ($n.PortId)       { $blk += "   - Switch Port:   $($n.PortId)$(if ($n.PortDesc -and $n.PortDesc -ne $n.PortId) { " ($($n.PortDesc))" })`r`n" }
+            if ($n.NativeVlan)   { $blk += "   - Native VLAN:   $($n.NativeVlan)`r`n" }
+            if ($n.VlanNames.Count -gt 0) { $blk += "   - Advertised VLANs: $($n.VlanNames -join ', ')`r`n" }
+            if ($n.VoiceVlan)    { $blk += "   - Voice VLAN (MED): $($n.VoiceVlan)`r`n" }
+            if ($n.PoeInfo)      { $blk += "   - PoE (LLDP-MED):   $($n.PoeInfo)`r`n" }
+            if ($n.Model)        { $blk += "   - Model / Platform: $($n.Model)$(if ($n.Manufacturer -and $n.Model -notlike "*$($n.Manufacturer)*") { " ($($n.Manufacturer))" })`r`n" }
+            if ($n.Capabilities) { $blk += "   - Capabilities:  $($n.Capabilities)`r`n" }
+            if ($n.ChassisId)    { $blk += "   - Chassis ID:    $($n.ChassisId)`r`n" }
+            if ($n.SystemDesc)   { $blk += "   - Description:   $($n.SystemDesc)`r`n" }
+            [void]$lines.Add(@{ Text = $blk.TrimEnd(); Color = "Green" })
+        }
+
+        return [PSCustomObject]@{
+            Name       = "Switch Discovery (LLDP/CDP)"
+            Group      = "Beta"
+            Passed     = $true
+            HasWarning = $false
+            Skipped    = $false
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $neighbors
+            Lines      = $lines.ToArray()
+        }
+    }
+
+    $wiredNote = if ($wiredAdapters.Count -eq 0) {
+        " - Note: No active wired Ethernet adapter was detected (Wi-Fi access points typically do not forward LLDP/CDP to wireless clients)."
+    } else {
+        " - Wired adapter(s) monitored: $(($wiredAdapters | ForEach-Object { $_.Name }) -join ', ')`r`n - No LLDP or CDP advertisements received within ${elapsedSec}s (LLDP/CDP may be disabled on the switch port, or the NIC driver may consume LLDP in hardware)."
+    }
+
+    return [PSCustomObject]@{
+        Name       = "Switch Discovery (LLDP/CDP)"
+        Group      = "Beta"
+        Passed     = $true
+        HasWarning = $true
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = @()
+        Lines      = @(
+            @{ Text = "Switch Discovery (LLDP / LLDP-MED / CDP) (${elapsedSec}s) [BETA]:"; Color = "DarkOrange"; Bold = $true },
+            @{ Text = $wiredNote; Color = "DarkOrange" }
+        )
+    }
+}
+
+# --- Source: src/Tests/Test-LANSwitchDiscovery.ps1 ---
+# NetDiag v17.5 - LAN Switch & Network Gear Discovery (Beta)
+# Zero-dependency parallel discovery combining:
+#   1. Ubiquiti / UniFi / EdgeSwitch L2 Broadcast Discovery (UDP 10001)
+#   2. SSDP Multicast Discovery (239.255.255.250:1900)
+#   3. Fast parallel /24 ARP sweep + MAC OUI vendor fingerprinting (Cisco, Meraki, Ubiquiti, Aruba/HPE,
+#      Juniper, Fortinet, Netgear, TP-Link, Dell, Extreme, Ruckus/Brocade, MikroTik, Datto, SonicWall, etc.)
+#   4. Parallel TCP 443 (TLS Cert CN), TCP 80 (HTTP Title/Server), and TCP 22 (SSH Banner) fingerprinting
+
+function Invoke-LANSwitchDiscoveryTest {
+    param(
+        [switch]$SkipSweep,
+        [hashtable]$Context = $null,
+        [hashtable]$CancelFlag = $null
+    )
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    # Built-in OUI prefix map for major switch, AP, router, and firewall vendors (XX-XX-XX uppercase)
+    $ouiMap = @{
+        # Ubiquiti / UniFi
+        "00-15-6D"="Ubiquiti"; "00-27-22"="Ubiquiti"; "04-18-D6"="Ubiquiti"; "18-E8-29"="Ubiquiti"
+        "24-5A-4C"="Ubiquiti"; "24-A4-3C"="Ubiquiti"; "44-D9-E7"="Ubiquiti"; "68-72-51"="Ubiquiti"
+        "68-D7-9A"="Ubiquiti"; "70-A7-41"="Ubiquiti"; "74-83-C2"="Ubiquiti"; "74-AC-B9"="Ubiquiti"
+        "78-45-58"="Ubiquiti"; "78-8A-20"="Ubiquiti"; "80-2A-A8"="Ubiquiti"; "9C-05-D6"="Ubiquiti"
+        "AC-8B-A9"="Ubiquiti"; "B4-FB-E4"="Ubiquiti"; "D0-21-F9"="Ubiquiti"; "DC-9F-DB"="Ubiquiti"
+        "E0-63-DA"="Ubiquiti"; "F0-9F-C2"="Ubiquiti"; "F4-92-BF"="Ubiquiti"; "FC-EC-DA"="Ubiquiti"
+        # Cisco & Meraki
+        "00-00-0C"="Cisco"; "00-1A-A1"="Cisco"; "00-1B-D4"="Cisco"; "00-1E-13"="Cisco"; "00-23-04"="Cisco"
+        "00-26-0B"="Cisco"; "00-50-54"="Cisco"; "00-D0-BA"="Cisco"; "04-DA-D2"="Cisco"; "0C-27-24"="Cisco"
+        "10-BD-18"="Cisco"; "1C-DF-0F"="Cisco"; "2C-3F-38"="Cisco"; "34-DB-FD"="Cisco"; "40-55-39"="Cisco"
+        "50-06-04"="Cisco"; "58-AC-78"="Cisco"; "68-BD-AB"="Cisco"; "70-81-05"="Cisco"; "84-B8-02"="Cisco"
+        "A4-93-4C"="Cisco"; "B0-AA-77"="Cisco"; "C4-71-FE"="Cisco"; "D4-8C-B5"="Cisco"; "F4-CF-E2"="Cisco"
+        "00-18-0A"="Cisco Meraki"; "0C-8D-DB"="Cisco Meraki"; "34-56-FE"="Cisco Meraki"
+        "88-15-44"="Cisco Meraki"; "AC-17-C8"="Cisco Meraki"; "E0-55-3D"="Cisco Meraki"; "E0-CB-BC"="Cisco Meraki"
+        # Aruba / HPE ProCurve
+        "00-0B-86"="Aruba/HPE"; "00-1A-1E"="Aruba/HPE"; "00-24-6C"="Aruba/HPE"; "18-64-72"="Aruba/HPE"
+        "20-4C-03"="Aruba/HPE"; "24-DE-C6"="Aruba/HPE"; "40-E3-D6"="Aruba/HPE"; "6C-F3-7F"="Aruba/HPE"
+        "80-8D-B7"="Aruba/HPE"; "90-4C-81"="Aruba/HPE"; "9C-1C-12"="Aruba/HPE"; "AC-A3-1E"="Aruba/HPE"
+        "B4-5D-50"="Aruba/HPE"; "D8-C7-C8"="Aruba/HPE"; "00-17-A4"="HPE Switch"; "00-23-47"="HPE Switch"
+        "1C-98-EC"="HPE Switch"; "38-63-BB"="HPE Switch"; "98-4B-E1"="HPE Switch"; "E8-39-35"="HPE Switch"
+        # Fortinet / FortiSwitch
+        "00-09-0F"="Fortinet"; "08-5B-0E"="Fortinet"; "70-4C-A5"="Fortinet"; "90-6C-AC"="Fortinet"
+        "E8-1C-BA"="Fortinet"; "D4-76-A0"="Fortinet"; "04-D5-90"="Fortinet"
+        # Netgear
+        "00-09-5B"="Netgear"; "00-14-6C"="Netgear"; "00-1E-2A"="Netgear"; "00-26-F2"="Netgear"
+        "20-4E-7F"="Netgear"; "28-80-88"="Netgear"; "38-94-ED"="Netgear"; "44-94-FC"="Netgear"
+        "6C-B0-CE"="Netgear"; "84-1B-5E"="Netgear"; "A0-40-A0"="Netgear"; "C0-3F-0E"="Netgear"
+        "E0-46-9A"="Netgear"; "E0-91-F5"="Netgear"
+        # TP-Link / Omada
+        "00-27-19"="TP-Link"; "14-CC-20"="TP-Link"; "1C-3B-F3"="TP-Link"; "30-B5-C2"="TP-Link"
+        "50-C7-BF"="TP-Link"; "54-AF-97"="TP-Link"; "60-E3-27"="TP-Link"; "74-DA-88"="TP-Link"
+        "98-DA-C4"="TP-Link"; "B0-BE-76"="TP-Link"; "C0-25-E9"="TP-Link"; "D8-07-B6"="TP-Link"
+        "E8-94-F6"="TP-Link"; "F4-F2-6D"="TP-Link"
+        # Juniper / Extreme / Ruckus / Brocade / Dell / MikroTik / SonicWall / WatchGuard / Datto / Sophos
+        "00-05-85"="Juniper"; "00-12-1E"="Juniper"; "00-19-E2"="Juniper"; "28-C0-DA"="Juniper"; "50-C5-8D"="Juniper"
+        "00-04-96"="Extreme"; "00-E0-2B"="Extreme"; "B4-C7-99"="Extreme"
+        "00-1F-41"="Ruckus"; "00-24-82"="Ruckus"; "58-93-96"="Ruckus"; "C4-10-8A"="Ruckus"; "F0-B0-52"="Ruckus"
+        "00-05-1E"="Brocade"; "00-24-38"="Brocade"; "74-8E-F8"="Brocade"
+        "00-0C-29"="VMware"; "00-1E-C9"="Dell"; "14-18-77"="Dell"; "F8-B1-56"="Dell"
+        "00-0C-42"="MikroTik"; "18-FD-74"="MikroTik"; "2C-C8-1B"="MikroTik"; "48-8F-5A"="MikroTik"
+        "64-D1-54"="MikroTik"; "74-4D-28"="MikroTik"; "B8-69-F4"="MikroTik"; "C4-AD-34"="MikroTik"
+        "CC-2D-E0"="MikroTik"; "D4-CA-6D"="MikroTik"; "E4-8D-8C"="MikroTik"
+        "00-06-B1"="SonicWall"; "00-17-C5"="SonicWall"; "18-B1-69"="SonicWall"; "2C-B8-ED"="SonicWall"; "C0-EA-E4"="SonicWall"
+        "00-90-7F"="WatchGuard"; "00-03-47"="WatchGuard"
+        "00-1B-17"="Palo Alto"; "B4-0C-25"="Palo Alto"
+        "AC-86-74"="Datto/OpenMesh"; "F4-6B-8C"="Datto"
+        "00-1A-8C"="Sophos"; "C8-4F-86"="Sophos"
+        "00-50-7F"="DrayTek"; "00-1D-AA"="DrayTek"
+        "00-A0-C5"="ZyXEL"; "5C-F4-AB"="ZyXEL"; "CC-5D-4E"="ZyXEL"
+        "00-02-6F"="EnGenius"; "88-DC-96"="EnGenius"
+    }
+
+    $discoveredByIp = @{}
+
+    function Add-OrUpdateDevice {
+        param(
+            [string]$IP,
+            [string]$MAC = "",
+            [string]$Vendor = "",
+            [string]$Source = "",
+            [string]$Name = "",
+            [string]$Detail = ""
+        )
+        if ([string]::IsNullOrWhiteSpace($IP)) { return }
+        if (-not $discoveredByIp.ContainsKey($IP)) {
+            $discoveredByIp[$IP] = [PSCustomObject]@{
+                IP      = $IP
+                MAC     = $MAC
+                Vendor  = $Vendor
+                Sources = New-Object System.Collections.ArrayList
+                Name    = $Name
+                Details = New-Object System.Collections.ArrayList
+                Ports   = New-Object System.Collections.ArrayList
+            }
+        }
+        $d = $discoveredByIp[$IP]
+        if ($MAC -and -not $d.MAC)       { $d.MAC = $MAC }
+        if ($Vendor -and -not $d.Vendor) { $d.Vendor = $Vendor }
+        if ($Name -and -not $d.Name)     { $d.Name = $Name }
+        if ($Source -and ($d.Sources -notcontains $Source)) { [void]$d.Sources.Add($Source) }
+        if ($Detail -and ($d.Details -notcontains $Detail)) { [void]$d.Details.Add($Detail) }
+    }
+
+    # 1. Ubiquiti / UniFi / EdgeSwitch L2 Broadcast Discovery (UDP 10001)
+    try {
+        $udp = New-Object System.Net.Sockets.UdpClient
+        $udp.EnableBroadcast = $true
+        $udp.Client.ReceiveTimeout = 350
+        $probe = [byte[]]@(0x01, 0x00, 0x00, 0x00)
+        $bcast = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Broadcast, 10001)
+        [void]$udp.Send($probe, $probe.Length, $bcast)
+
+        $listenSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($listenSw.ElapsedMilliseconds -lt 1200) {
+            if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+            try {
+                $remoteEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                $resp = $udp.Receive([ref]$remoteEp)
+                if ($resp -and $resp.Length -gt 4) {
+                    $uIp = $remoteEp.Address.ToString()
+                    $uMac = ""; $uHost = ""; $uModel = ""; $uFw = ""
+                    $pos = 4
+                    while (($pos + 3) -le $resp.Length) {
+                        $t = $resp[$pos]
+                        $l = ([int]$resp[$pos + 1] -shl 8) -bor [int]$resp[$pos + 2]
+                        $pos += 3
+                        if (($pos + $l) -gt $resp.Length) { break }
+                        switch ($t) {
+                            0x01 {
+                                if ($l -eq 6) {
+                                    $uMac = ("{0:X2}-{1:X2}-{2:X2}-{3:X2}-{4:X2}-{5:X2}" -f $resp[$pos],$resp[$pos+1],$resp[$pos+2],$resp[$pos+3],$resp[$pos+4],$resp[$pos+5])
+                                }
+                            }
+                            0x02 {
+                                if ($l -eq 10) {
+                                    $uMac = ("{0:X2}-{1:X2}-{2:X2}-{3:X2}-{4:X2}-{5:X2}" -f $resp[$pos],$resp[$pos+1],$resp[$pos+2],$resp[$pos+3],$resp[$pos+4],$resp[$pos+5])
+                                    $uIp  = "$($resp[$pos+6]).$($resp[$pos+7]).$($resp[$pos+8]).$($resp[$pos+9])"
+                                }
+                            }
+                            0x03 { $uFw    = ([System.Text.Encoding]::UTF8.GetString($resp, $pos, $l)).Trim([char]0) }
+                            0x0B { $uHost  = ([System.Text.Encoding]::UTF8.GetString($resp, $pos, $l)).Trim([char]0) }
+                            0x0C { if (-not $uModel) { $uModel = ([System.Text.Encoding]::UTF8.GetString($resp, $pos, $l)).Trim([char]0) } }
+                            0x14 { $uModel = ([System.Text.Encoding]::UTF8.GetString($resp, $pos, $l)).Trim([char]0) }
+                        }
+                        $pos += $l
+                    }
+                    $det = (@($uModel, $uFw) | Where-Object { $_ }) -join " / "
+                    Add-OrUpdateDevice -IP $uIp -MAC $uMac -Vendor "Ubiquiti" -Source "UniFi-L2" -Name $uHost -Detail $det
+                }
+            } catch {
+                break
+            }
+        }
+        $udp.Close()
+    } catch { }
+
+    # 2. SSDP Quick Multicast Probe (239.255.255.250:1900) for routers/switches/APs
+    try {
+        $ssdpUdp = New-Object System.Net.Sockets.UdpClient
+        $ssdpUdp.Client.ReceiveTimeout = 300
+        $msearch = [System.Text.Encoding]::ASCII.GetBytes(
+            "M-SEARCH * HTTP/1.1`r`nHOST: 239.255.255.250:1900`r`nMAN: `"ssdp:discover`"`r`nMX: 1`r`nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1`r`n`r`n"
+        )
+        $ssdpEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse("239.255.255.250"), 1900)
+        [void]$ssdpUdp.Send($msearch, $msearch.Length, $ssdpEp)
+
+        $ssdpSw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($ssdpSw.ElapsedMilliseconds -lt 900) {
+            if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+            try {
+                $rEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                $rBytes = $ssdpUdp.Receive([ref]$rEp)
+                if ($rBytes -and $rBytes.Length -gt 0) {
+                    $rTxt = [System.Text.Encoding]::ASCII.GetString($rBytes)
+                    $srvHdr = if ($rTxt -match '(?mi)^SERVER:\s*(.+)$') { $matches[1].Trim() } else { "UPnP Gateway/Device" }
+                    Add-OrUpdateDevice -IP $rEp.Address.ToString() -Source "SSDP" -Detail $srvHdr
+                }
+            } catch {
+                break
+            }
+        }
+        $ssdpUdp.Close()
+    } catch { }
+
+    # 3. Identify active non-virtual-switch local /24 subnet(s) & gateway(s), run fast parallel ping sweep
+    $gateways = @()
+    try {
+        $gateways = @((Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue).NextHop |
+            Where-Object { $_ -and $_ -ne "0.0.0.0" } | Select-Object -Unique)
+        foreach ($gw in $gateways) {
+            Add-OrUpdateDevice -IP $gw -Source "Gateway"
+        }
+    } catch { }
+
+    $sweptSubnets = New-Object System.Collections.ArrayList
+    if (-not $SkipSweep -and -not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        try {
+            $physUp = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+                $_.Status -eq "Up" -and
+                $_.Name -notmatch '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch' -and
+                $_.InterfaceDescription -notmatch 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback'
+            })
+
+            $sweepTargets = New-Object System.Collections.ArrayList
+            foreach ($ad in ($physUp | Select-Object -First 2)) {
+                $v4 = Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -notlike "127.*" } |
+                    Select-Object -First 1
+                if ($v4) {
+                    $octets = $v4.IPAddress.Split(".")
+                    if ($octets.Count -eq 4) {
+                        $prefix = "$($octets[0]).$($octets[1]).$($octets[2])"
+                        if ($sweptSubnets -notcontains "$prefix.0/24") {
+                            [void]$sweptSubnets.Add("$prefix.0/24")
+                            for ($h = 1; $h -le 254; $h++) {
+                                [void]$sweepTargets.Add("$prefix.$h")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ($sweepTargets.Count -gt 0 -and (Get-Command -Name "Invoke-ParallelPing" -ErrorAction SilentlyContinue)) {
+                [void](Invoke-ParallelPing -Targets $sweepTargets.ToArray() -Count 1 -TimeoutMs 250 -CancelFlag $CancelFlag)
+            }
+        } catch { }
+    }
+
+    # 4. Inspect ARP table (Get-NetNeighbor) and match known network gear MAC OUIs
+    $arpTotal = 0
+    try {
+        $neighbors = @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $_.LinkLayerAddress -and
+            $_.LinkLayerAddress -notin @("00-00-00-00-00-00", "FF-FF-FF-FF-FF-FF") -and
+            $_.LinkLayerAddress -notlike "01-00-5E-*" -and
+            $_.State -in @("Reachable", "Stale", "Permanent", "Delay", "Probe")
+        })
+        $arpTotal = $neighbors.Count
+
+        foreach ($nb in $neighbors) {
+            $ip  = $nb.IPAddress
+            $mac = $nb.LinkLayerAddress.ToUpperInvariant()
+            if ($mac.Length -lt 8) { continue }
+            $oui = $mac.Substring(0, 8)
+
+            if ($ouiMap.ContainsKey($oui)) {
+                Add-OrUpdateDevice -IP $ip -MAC $mac -Vendor $ouiMap[$oui] -Source "ARP-OUI"
+            } elseif ($discoveredByIp.ContainsKey($ip)) {
+                # Enrich already-discovered gateway/UniFi/SSDP device with MAC
+                Add-OrUpdateDevice -IP $ip -MAC $mac
+            }
+        }
+    } catch { }
+
+    # 5. Parallel management port check (443, 80, 22) + TLS cert CN / SSH banner / HTTP title fingerprinting
+    $targetIps = @($discoveredByIp.Keys | Sort-Object)
+    if ($targetIps.Count -gt 0 -and -not ($CancelFlag -and $CancelFlag.Cancelled)) {
+        $portTargets = New-Object System.Collections.ArrayList
+        foreach ($ip in $targetIps) {
+            foreach ($pt in @(443, 80, 22)) {
+                [void]$portTargets.Add(@{ Name = $ip; Host = $ip; Port = $pt })
+            }
+        }
+        $openPortsByIp = @{}
+        if (Get-Command -Name "Invoke-ParallelTcpConnect" -ErrorAction SilentlyContinue) {
+            $connRes = @(Invoke-ParallelTcpConnect -Targets $portTargets.ToArray() -TimeoutMs 750 -CancelFlag $CancelFlag)
+            foreach ($cr in $connRes) {
+                if ($cr.Connected) {
+                    if (-not $openPortsByIp.ContainsKey($cr.Host)) { $openPortsByIp[$cr.Host] = New-Object System.Collections.ArrayList }
+                    [void]$openPortsByIp[$cr.Host].Add([int]$cr.Port)
+                }
+            }
+        }
+
+        foreach ($ip in $targetIps) {
+            if ($CancelFlag -and $CancelFlag.Cancelled) { break }
+            $dev = $discoveredByIp[$ip]
+            $openPts = if ($openPortsByIp.ContainsKey($ip)) { @($openPortsByIp[$ip] | Sort-Object) } else { @() }
+            foreach ($op in $openPts) { [void]$dev.Ports.Add($op) }
+
+            # Quick reverse DNS lookup if no hostname yet
+            if (-not $dev.Name) {
+                try {
+                    $ptr = Resolve-DnsName -Name $ip -Type PTR -QuickTimeout -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($ptr -and $ptr.NameHost) { $dev.Name = $ptr.NameHost }
+                } catch { }
+            }
+
+            # Grab SSH banner if TCP 22 is open
+            if ($openPts -contains 22) {
+                try {
+                    $cli = New-Object System.Net.Sockets.TcpClient
+                    $ar  = $cli.BeginConnect($ip, 22, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(500, $false) -and $cli.Connected) {
+                        $ns = $cli.GetStream()
+                        $ns.ReadTimeout = 500
+                        $buf = New-Object byte[] 128
+                        $read = $ns.Read($buf, 0, $buf.Length)
+                        if ($read -gt 0) {
+                            $banner = ([System.Text.Encoding]::ASCII.GetString($buf, 0, $read) -split '\r?\n')[0].Trim()
+                            if ($banner) { Add-OrUpdateDevice -IP $ip -Detail $banner }
+                        }
+                    }
+                    $cli.Close()
+                } catch { }
+            }
+
+            # Grab TLS certificate Subject CN if TCP 443 is open (very reliable for switches/firewalls)
+            if ($openPts -contains 443) {
+                try {
+                    $cli = New-Object System.Net.Sockets.TcpClient
+                    $ar  = $cli.BeginConnect($ip, 443, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(600, $false) -and $cli.Connected) {
+                        $cb  = [System.Net.Security.RemoteCertificateValidationCallback]{ param($s,$c,$ch,$e) $true }
+                        $ssl = New-Object System.Net.Security.SslStream($cli.GetStream(), $false, $cb)
+                        $ssl.ReadTimeout = 700
+                        $ssl.AuthenticateAsClient($ip)
+                        if ($ssl.RemoteCertificate) {
+                            $subj = $ssl.RemoteCertificate.Subject
+                            if ($subj -match 'CN=([^,]+)') {
+                                $cn = $matches[1].Trim()
+                                if ($cn -and $cn -ne $ip) { Add-OrUpdateDevice -IP $ip -Detail "TLS:$cn" }
+                            }
+                        }
+                        $ssl.Close()
+                    }
+                    $cli.Close()
+                } catch { }
+            }
+        }
+    }
+
+    $sw.Stop()
+    $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($ip in ($discoveredByIp.Keys | Sort-Object)) {
+        $d = $discoveredByIp[$ip]
+        $portStr = if ($d.Ports.Count -gt 0) { ($d.Ports -join ",") } else { "-" }
+        $detStr  = if ($d.Details.Count -gt 0) { ($d.Details -join " | ") } else { "-" }
+        if ($detStr.Length -gt 65) { $detStr = $detStr.Substring(0, 62) + "..." }
+        [void]$rows.Add([PSCustomObject]@{
+            IP      = $d.IP
+            Vendor  = if ($d.Vendor) { $d.Vendor } else { ($d.Sources -join "/") }
+            Name    = if ($d.Name) { $d.Name } else { "-" }
+            Ports   = $portStr
+            Details = $detStr
+            MAC     = $d.MAC
+            Sources = ($d.Sources -join ", ")
+        })
+    }
+
+    $lines = New-Object System.Collections.ArrayList
+    if ($rows.Count -gt 0) {
+        [void]$lines.Add(@{ Text = "LAN Switch & Network Gear Discovery (${elapsedSec}s) [BETA]:"; Color = "Green"; Bold = $true })
+        $subTxt = if ($sweptSubnets.Count -gt 0) { "Subnets swept: $($sweptSubnets -join ', ') | ARP entries inspected: $arpTotal" } else { "ARP entries inspected: $arpTotal" }
+        [void]$lines.Add(@{ Text = " - $subTxt`r`n - Discovered $($rows.Count) network device(s):"; Color = "Green" })
+        $table = ($rows | Format-Table IP, Vendor, Name, Ports, Details -AutoSize | Out-String -Width 140).Trim()
+        [void]$lines.Add(@{ Text = $table; Color = "Green" })
+        return [PSCustomObject]@{
+            Name       = "LAN Switch Discovery"
+            Group      = "Beta"
+            Passed     = $true
+            HasWarning = $false
+            Skipped    = $false
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Data       = $rows.ToArray()
+            Lines      = $lines.ToArray()
+        }
+    }
+
+    return [PSCustomObject]@{
+        Name       = "LAN Switch Discovery"
+        Group      = "Beta"
+        Passed     = $true
+        HasWarning = $true
+        Skipped    = $false
+        DurationMs = [int]$sw.ElapsedMilliseconds
+        Data       = @()
+        Lines      = @(
+            @{ Text = "LAN Switch & Network Gear Discovery (${elapsedSec}s) [BETA]:"; Color = "DarkOrange"; Bold = $true },
+            @{ Text = " - No switches or known network gear detected on the local subnet(s) (ARP entries: $arpTotal)."; Color = "DarkOrange" }
+        )
+    }
+}
+
 # --- Source: src/Tests/Get-IPConfig.ps1 ---
 # NetDiag v16.1 - IP Configuration Inspector (UI-free modular task)
 
@@ -4733,10 +5659,18 @@ function Get-NetDiagAppIcon {
     return $null
 }
 
+$script:IsRunningAsAdmin = $false
+try {
+    $curId = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $curPr = New-Object System.Security.Principal.WindowsPrincipal($curId)
+    $script:IsRunningAsAdmin = $curPr.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch { }
+
 $script:AppIcon = Get-NetDiagAppIcon
 
+$adminSuffix = if ($script:IsRunningAsAdmin) { " [Admin]" } else { "" }
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)"
+$form.Text = "Network Diagnostics Tool v$($script:NetDiagVersion) (Multi-Threaded)$adminSuffix"
 $form.Size = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.MinimumSize = New-Object System.Drawing.Size($script:BaseFormWidth, $script:BaseFormHeight)
 $form.StartPosition = "CenterScreen"
@@ -4804,6 +5738,8 @@ $script:CommandToDiagramNode = @{
     "Invoke-LocalGatewayPingTest"      = "Gateway"
     "Invoke-LatencyJitterTest"         = "Gateway"
     "Invoke-SiteTargetsTest"           = "Gateway"
+    "Invoke-SwitchLLDPTest"            = "Gateway"
+    "Invoke-LANSwitchDiscoveryTest"    = "Gateway"
     "Invoke-DNSServersPerInterfaceTest" = "DNS"
     "Invoke-LocalDNSTest"              = "DNS"
     "Invoke-PublicDNSTest"             = "DNS"
@@ -6595,25 +7531,150 @@ function Show-DonationsDialog {
     $dlg.Dispose()
 }
 
-<#-----------------------------------------Optional Outage Alert Monitor (Issue #14)----------------------------------------#>
+<#-----------------------------------------Optional Outage Alert Monitor (Issue #14, Beta)----------------------------------------#>
 $script:OutageMonitorEnabled = $false
 $script:LastNetworkAvailable = $true
 $script:TrayIcon             = $null
+$script:OutagePopupForm      = $null
 $script:OutageTimer          = New-Object System.Windows.Forms.Timer
-$script:OutageTimer.Interval = 10000
+$script:OutageTimer.Interval = 3000
+
+function Test-NetDiagRealConnectivity {
+    # Checks for at least one active (Up) non-virtual-switch network adapter with an IPv4 gateway or valid non-APIPA IPv4.
+    # Unlike NetworkInterface.GetIsNetworkAvailable(), this ignores Hyper-V vEthernet / WSL / VMnet / VirtualBox switches
+    # so disabling Wi-Fi or unplugging Ethernet on a Hyper-V host immediately triggers an outage alert.
+    try {
+        $nics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+        foreach ($nic in $nics) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+            if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel)   { continue }
+
+            $nName = "$($nic.Name)"
+            $nDesc = "$($nic.Description)"
+            if ($nName -match '^vEthernet\b|VMnet\d+|DockerNAT|WSL|Default Switch') { continue }
+            if ($nDesc -match 'Hyper-V Virtual Ethernet|VirtualBox Host-Only|VMware Virtual Ethernet|KM-TEST Loopback|Windows Sandbox|Bluetooth Device') { continue }
+
+            $ipProps = $nic.GetIPProperties()
+            if (-not $ipProps) { continue }
+
+            # Prefer checking for an active IPv4 default gateway (most reliable indicator of real LAN/WAN link)
+            $hasGw = $false
+            foreach ($gw in $ipProps.GatewayAddresses) {
+                if ($gw.Address -and $gw.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $gwStr = $gw.Address.ToString()
+                    if ($gwStr -and $gwStr -ne "0.0.0.0") {
+                        $hasGw = $true
+                        break
+                    }
+                }
+            }
+            if ($hasGw) { return $true }
+
+            # Fallback: valid non-APIPA, non-loopback IPv4 on a real interface
+            foreach ($ua in $ipProps.UnicastAddresses) {
+                if ($ua.Address -and $ua.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $ipStr = $ua.Address.ToString()
+                    if ($ipStr -and $ipStr -notlike "169.254.*" -and $ipStr -notlike "127.*" -and $ipStr -ne "0.0.0.0") {
+                        return $true
+                    }
+                }
+            }
+        }
+        return $false
+    } catch {
+        return $true
+    }
+}
+
+function Show-OutageAlertPopup {
+    param([string]$Timestamp)
+    try {
+        if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+            $script:OutagePopupForm.BringToFront()
+            return
+        }
+
+        $pop = New-Object System.Windows.Forms.Form
+        $pop.Text            = "NetDiag Outage Alert"
+        $pop.Size            = New-Object System.Drawing.Size(360, 145)
+        $pop.FormBorderStyle = "FixedToolWindow"
+        $pop.TopMost         = $true
+        $pop.ShowInTaskbar   = $true
+        $pop.StartPosition   = "Manual"
+        $pop.BackColor       = [System.Drawing.Color]::FromArgb(255, 248, 238)
+        if ($script:AppIcon) { $pop.Icon = $script:AppIcon }
+
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $pop.Location = New-Object System.Drawing.Point(($wa.Right - $pop.Width - 14), ($wa.Bottom - $pop.Height - 14))
+
+        $lblHdr = New-Object System.Windows.Forms.Label
+        $lblHdr.Text      = "Network Disconnected ($Timestamp)"
+        $lblHdr.Font      = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+        $lblHdr.ForeColor = [System.Drawing.Color]::Firebrick
+        $lblHdr.Location  = New-Object System.Drawing.Point(14, 12)
+        $lblHdr.AutoSize  = $true
+        $pop.Controls.Add($lblHdr)
+
+        $lblBody = New-Object System.Windows.Forms.Label
+        $lblBody.Text     = "No active physical/Wi-Fi network adapter or default gateway was detected."
+        $lblBody.Location = New-Object System.Drawing.Point(14, 36)
+        $lblBody.Size     = New-Object System.Drawing.Size(324, 34)
+        $pop.Controls.Add($lblBody)
+
+        $btnDiag = New-Object System.Windows.Forms.Button
+        $btnDiag.Text     = "Run Diagnostics"
+        $btnDiag.Location = New-Object System.Drawing.Point(14, 76)
+        $btnDiag.Size     = New-Object System.Drawing.Size(125, 28)
+        $btnDiag.Add_Click({
+            $pop.Close()
+            $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+            $form.Activate()
+            if (-not $script:RunState.IsRunning) {
+                Start-SuiteRun
+            }
+        })
+        $pop.Controls.Add($btnDiag)
+
+        $btnDismiss = New-Object System.Windows.Forms.Button
+        $btnDismiss.Text     = "Dismiss"
+        $btnDismiss.Location = New-Object System.Drawing.Point(258, 76)
+        $btnDismiss.Size     = New-Object System.Drawing.Size(80, 28)
+        $btnDismiss.Add_Click({ $pop.Close() })
+        $pop.Controls.Add($btnDismiss)
+
+        $pop.Add_FormClosed({ $script:OutagePopupForm = $null })
+        $script:OutagePopupForm = $pop
+        $pop.Show()
+    } catch { }
+}
 
 $script:OutageTimer.Add_Tick({
     if (-not $script:OutageMonitorEnabled) { return }
     try {
-        $isAvail = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+        $isAvail = Test-NetDiagRealConnectivity
+        $nowStr  = Get-Date -Format "HH:mm:ss"
+
         if ($script:LastNetworkAvailable -and -not $isAvail) {
             if ($script:TrayIcon) {
                 $script:TrayIcon.BalloonTipTitle = "NetDiag: Network Disconnected"
-                $script:TrayIcon.BalloonTipText  = "Network connectivity was lost. Click here to run NetDiag diagnostics."
+                $script:TrayIcon.BalloonTipText  = "Network connectivity was lost at $nowStr. Click here to run NetDiag diagnostics."
                 $script:TrayIcon.BalloonTipIcon  = [System.Windows.Forms.ToolTipIcon]::Warning
                 $script:TrayIcon.ShowBalloonTip(8000)
             }
-            Write-OutputBox "[$(Get-Date -Format 'HH:mm:ss')] Outage Monitor: Network connectivity lost." "DarkOrange"
+            Show-OutageAlertPopup -Timestamp $nowStr
+            Write-OutputBox "[$nowStr] Outage Monitor: Network connectivity lost." "DarkOrange"
+        } elseif (-not $script:LastNetworkAvailable -and $isAvail) {
+            if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+                try { $script:OutagePopupForm.Close() } catch { }
+            }
+            if ($script:TrayIcon) {
+                $script:TrayIcon.BalloonTipTitle = "NetDiag: Network Restored"
+                $script:TrayIcon.BalloonTipText  = "Network connectivity was restored at $nowStr."
+                $script:TrayIcon.BalloonTipIcon  = [System.Windows.Forms.ToolTipIcon]::Info
+                $script:TrayIcon.ShowBalloonTip(5000)
+            }
+            Write-OutputBox "[$nowStr] Outage Monitor: Network connectivity restored." "Green"
         }
         $script:LastNetworkAvailable = $isAvail
     } catch { }
@@ -6623,11 +7684,7 @@ function Set-OutageMonitorEnabled {
     param([bool]$Enabled)
     $script:OutageMonitorEnabled = $Enabled
     if ($Enabled) {
-        try {
-            $script:LastNetworkAvailable = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
-        } catch {
-            $script:LastNetworkAvailable = $true
-        }
+        $script:LastNetworkAvailable = Test-NetDiagRealConnectivity
         if (-not $script:TrayIcon) {
             $script:TrayIcon         = New-Object System.Windows.Forms.NotifyIcon
             $script:TrayIcon.Icon    = if ($script:AppIcon) { $script:AppIcon } else { [System.Drawing.SystemIcons]::Information }
@@ -6644,9 +7701,16 @@ function Set-OutageMonitorEnabled {
             $script:TrayIcon.Visible = $true
         }
         $script:OutageTimer.Start()
-        Write-OutputBox "Outage Alert Monitor enabled (checks connectivity every 10s; notifies on disconnect)." "Blue"
+        $initState = if ($script:LastNetworkAvailable) { "Online" } else { "Offline" }
+        Write-OutputBox "Outage Alert Monitor enabled (checks physical/Wi-Fi adapters every 3s, ignoring virtual switches; current state: $initState)." "Blue"
+        if (-not $script:LastNetworkAvailable) {
+            Show-OutageAlertPopup -Timestamp (Get-Date -Format "HH:mm:ss")
+        }
     } else {
         $script:OutageTimer.Stop()
+        if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) {
+            try { $script:OutagePopupForm.Close() } catch { }
+        }
         if ($script:TrayIcon) {
             $script:TrayIcon.Visible = $false
         }
@@ -6861,10 +7925,10 @@ foreach ($tc in $threadChoices) {
     $script:ThreadMenuItems += $item
 }
 
-# 1i. Optional Outage Alert Monitor toggle (Issue #14)
+# 1i. Optional Outage Alert Monitor toggle (Issue #14 - moved under Beta Tests for field testing)
 $outageMonitorItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $outageMonitorItem.Text        = "Outage Alert Monitor (Notify on Disconnect)"
-$outageMonitorItem.ToolTipText = "Optional background monitor: shows a clickable notification if network connectivity drops."
+$outageMonitorItem.ToolTipText = "Monitors physical/Wi-Fi connectivity every 3s (ignoring Hyper-V/virtual switches) and displays a clickable alert popup + tray notification on disconnect."
 $outageMonitorItem.Checked     = $false
 $outageMonitorItem.Add_Click({
     param($sender, $e)
@@ -6873,17 +7937,59 @@ $outageMonitorItem.Add_Click({
     Set-OutageMonitorEnabled -Enabled $nextState
 })
 
+# 1j. Admin-Only Beta Tests submenu (LLDP/LLDP-MED/CDP, LAN Switch Discovery, Network Tools, Outage Alert Monitor)
+$betaTestsMenu = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaTestsMenu.Text        = "Beta Tests (Admin)"
+$betaTestsMenu.ToolTipText = "Field-testing features visible only when NetDiag is run as Administrator."
+
+$betaLldpItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaLldpItem.Text        = "Discover Connected Switch (LLDP / LLDP-MED / CDP)"
+$betaLldpItem.ToolTipText = "Captures L2 LLDP, LLDP-MED (Voice VLAN & PoE), and Cisco CDP advertisements on wired Ethernet (~33-64s; cancelable)."
+$betaLldpItem.Add_Click({
+    $task = @{ Name = "Switch Discovery (LLDP/CDP)"; Group = "Beta"; Command = "Invoke-SwitchLLDPTest" }
+    Start-DiagnosticRun `
+        -RunTitle "Switch Discovery (LLDP/CDP)" `
+        -HeaderText "=== [BETA] Listening for LLDP / LLDP-MED / CDP Switch Advertisements (~33-64s; click Cancel to stop early) ===" `
+        -Phases @(,@($task)) `
+        -QueuedCommands @("Invoke-SwitchLLDPTest") `
+        -TotalTaskCount 1 `
+        -UseSharedContext $true
+})
+[void]$script:RunControls.Add($betaLldpItem)
+
+$betaLanSwitchItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$betaLanSwitchItem.Text        = "Discover LAN Switches && Network Gear"
+$betaLanSwitchItem.ToolTipText = "Fast parallel LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
+$betaLanSwitchItem.Add_Click({
+    $task = @{ Name = "LAN Switch Discovery"; Group = "Beta"; Command = "Invoke-LANSwitchDiscoveryTest" }
+    Start-DiagnosticRun `
+        -RunTitle "LAN Switch Discovery" `
+        -HeaderText "=== [BETA] Scanning Local Network for Switches & Network Gear ===" `
+        -Phases @(,@($task)) `
+        -QueuedCommands @("Invoke-LANSwitchDiscoveryTest") `
+        -TotalTaskCount 1 `
+        -UseSharedContext $false
+})
+[void]$script:RunControls.Add($betaLanSwitchItem)
+
+$betaTestsMenu.DropDownItems.Add($betaLldpItem)      | Out-Null
+$betaTestsMenu.DropDownItems.Add($betaLanSwitchItem) | Out-Null
+$betaTestsMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+$betaTestsMenu.DropDownItems.Add($networkToolsMenu)  | Out-Null
+$betaTestsMenu.DropDownItems.Add($outageMonitorItem) | Out-Null
+
 $advancedMenu.DropDownItems.Add($runAllAdvItem)       | Out-Null
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($individualTestsMenu) | Out-Null
-$advancedMenu.DropDownItems.Add($networkToolsMenu)    | Out-Null
 $advancedMenu.DropDownItems.Add($dhcpUtilsMenu)       | Out-Null
 $advancedMenu.DropDownItems.Add($siteConfigMenu)      | Out-Null
+if ($script:IsRunningAsAdmin) {
+    $advancedMenu.DropDownItems.Add($betaTestsMenu)   | Out-Null
+}
 $advancedMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $advancedMenu.DropDownItems.Add($flushDnsItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($ipConfigItem)        | Out-Null
 $advancedMenu.DropDownItems.Add($threadsMenu)         | Out-Null
-$advancedMenu.DropDownItems.Add($outageMonitorItem)   | Out-Null
 
 # 1j. Conditional Install NetDiag menu item (ONLY displayed if NetDiag is NOT installed)
 $script:InstallSeparator = New-Object System.Windows.Forms.ToolStripSeparator
@@ -7056,6 +8162,7 @@ $form.Add_FormClosed({
     try { $script:OutageTimer.Stop(); $script:OutageTimer.Dispose() } catch { }
     try { if ($script:TrayIcon) { $script:TrayIcon.Visible = $false; $script:TrayIcon.Dispose() } } catch { }
     try { if ($script:PopOutForm -and -not $script:PopOutForm.IsDisposed) { $script:PopOutForm.Close() } } catch { }
+    try { if ($script:OutagePopupForm -and -not $script:OutagePopupForm.IsDisposed) { $script:OutagePopupForm.Close() } } catch { }
     foreach ($fnt in @($script:FontRegular, $script:FontBold, $script:FontUnderline, $script:FontBoldUnderline, $script:DiagramTitleFont, $script:DiagramSubFont)) {
         try { if ($fnt) { $fnt.Dispose() } } catch { }
     }

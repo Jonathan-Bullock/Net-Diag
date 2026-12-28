@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.4"
+$script:NetDiagVersion = "17.5"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -288,6 +288,36 @@ function Get-NetDiagTestRegistry {
             IncludeInAdvancedSuite = $false
             IncludeInIndividual    = $true
             Description            = "Scans common external TCP ports on the WAN IP or a custom host."
+        },
+
+        # ---------------- Beta Tests (Admin-Only Field Testing) ----------------
+        [PSCustomObject]@{
+            Id                     = "SwitchLLDP"
+            Name                   = "Switch Discovery (LLDP/CDP)"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-SwitchLLDPTest"
+            File                   = "Test-SwitchLLDP.ps1"
+            Helpers                = @()
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA / Admin] Captures L2 LLDP, LLDP-MED (Voice VLAN & PoE), and Cisco CDP advertisements on wired Ethernet."
+        },
+        [PSCustomObject]@{
+            Id                     = "LANSwitchDiscovery"
+            Name                   = "LAN Switch Discovery"
+            Group                  = "Beta"
+            Tier                   = "Beta"
+            Phase                  = 3
+            Command                = "Invoke-LANSwitchDiscoveryTest"
+            File                   = "Test-LANSwitchDiscovery.ps1"
+            Helpers                = @("Invoke-ParallelPing", "Invoke-ParallelTcpConnect")
+            IncludeInRunAll        = $false
+            IncludeInAdvancedSuite = $false
+            IncludeInIndividual    = $false
+            Description            = "[BETA] Fast LAN scan combining Ubiquiti UDP 10001, SSDP, /24 ARP OUI vendor fingerprinting, and TLS/SSH banners."
         },
 
         # ---------------- Utility ----------------
