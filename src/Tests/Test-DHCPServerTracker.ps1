@@ -197,7 +197,7 @@ function Invoke-DHCPServerTrackerTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP Server Tracker"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         Skipped    = $skipped
         DurationMs = [int]$sw.ElapsedMilliseconds

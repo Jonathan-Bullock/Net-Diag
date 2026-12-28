@@ -1,4 +1,4 @@
-﻿# NetDiag v17.13 - Multi-Threaded Modular Network Diagnostics Tool
+﻿# NetDiag v17.14 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -476,15 +476,15 @@ function New-NetDiagSharedContext {
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.13"
+$script:NetDiagVersion = "17.14"
 
 function Get-NetDiagTestRegistry {
     return @(
         # ---------------- Standard Tier (Run All Tests - fast, 100% portable, zero disk writes) ----------------
         [PSCustomObject]@{
             Id                     = "PhysicalLink"
-            Name                   = "Physical Link"
-            Group                  = "Physical Link"
+            Name                   = "Data Link"
+            Group                  = "Data Link"
             Tier                   = "Standard"
             Phase                  = 1
             Command                = "Invoke-PhysicalLinkTest"
@@ -493,12 +493,12 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll        = $true
             IncludeInAdvancedSuite = $true
             IncludeInIndividual    = $true
-            Description            = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
+            Description            = "Checks active wired Ethernet and Wi-Fi adapters (link speed, MAC, SSID, and Wi-Fi signal strength)."
         },
         [PSCustomObject]@{
             Id                     = "DHCPAndIPHealth"
             Name                   = "DHCP & IP Health"
-            Group                  = "Physical Link"
+            Group                  = "Data Link"
             Tier                   = "Standard"
             Phase                  = 2
             Command                = "Invoke-DHCPAndIPHealthTest"
@@ -818,7 +818,7 @@ function Get-NetDiagTestRegistry {
 # and installs NetDiag to Program Files with Start Menu shortcut + Add/Remove Programs entry.
 
 function Get-NetDiagInstallConfig {
-    param([string]$Version = "17.13")
+    param([string]$Version = "17.14")
     $appName    = "NetDiag"
     $exeName    = "NetDiag-V$Version.exe"
     $installDir = "C:\Program Files\$appName"
@@ -837,7 +837,7 @@ function Get-NetDiagInstallConfig {
 }
 
 function Test-NetDiagInstalled {
-    param([string]$Version = "17.13")
+    param([string]$Version = "17.14")
 
     $cfg = Get-NetDiagInstallConfig -Version $Version
     $regCandidates = @(
@@ -914,7 +914,7 @@ function Test-IsAdministrator {
 
 function Resolve-NetDiagSourceExe {
     param(
-        [string]$Version = "17.13",
+        [string]$Version = "17.14",
         [string]$ScriptRoot = $null
     )
 
@@ -955,7 +955,7 @@ function Resolve-NetDiagSourceExe {
 
 function Invoke-NetDiagInstall {
     param(
-        [string]$Version = "17.13",
+        [string]$Version = "17.14",
         [string]$SourceExePath = $null
     )
 
@@ -1660,7 +1660,7 @@ function Invoke-DHCPRenewConsistencyTest {
             $sw.Stop()
             return [PSCustomObject]@{
                 Name       = "DHCP Renew Consistency"
-                Group      = "Physical Link"
+                Group      = "Data Link"
                 Passed     = $false
                 Skipped    = $true
                 DurationMs = [int]$sw.ElapsedMilliseconds
@@ -1730,7 +1730,7 @@ function Invoke-DHCPRenewConsistencyTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP Renew Consistency"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         Skipped    = $false
         DurationMs = [int]$sw.ElapsedMilliseconds
@@ -1740,7 +1740,8 @@ function Invoke-DHCPRenewConsistencyTest {
 }
 
 # --- Source: src/Tests/Test-PhysicalLink.ps1 ---
-# NetDiag v17.1 - Physical Link Test (UI-free modular test)
+# NetDiag v17.14 - Data Link Test (Wired Ethernet & Wi-Fi; UI-free modular test)
+# Passes when any real wired Ethernet or Wi-Fi adapter is connected (including Wi-Fi-only hosts).
 # Highlights Link Speed and Wi-Fi Signal Strength with Bold + Underline styling in GUI output.
 
 function Invoke-PhysicalLinkTest {
@@ -1754,45 +1755,139 @@ function Invoke-PhysicalLinkTest {
     $dataList  = New-Object System.Collections.ArrayList
     $bodyLines = New-Object System.Collections.ArrayList
 
+    $virtualPattern = '(?i)vEthernet|Default Switch|WSL|Docker|VMnet|VirtualBox|Hyper-V Virtual|Loopback|Teredo|isatap|KM-TEST'
+    $wifiPattern    = '(?i)Wi-?Fi|Wireless|802\.11|WLAN'
+
     try {
-        $adapters = if ($Context -and $Context.ContainsKey("UpAdapters")) {
+        $rawAdapters = if ($Context -and $Context.ContainsKey("UpAdapters") -and $Context.UpAdapters) {
             @($Context.UpAdapters)
         } else {
-            @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+            @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+                $_.Status -eq "Up" -or ($_.MediaConnectionState -and $_.MediaConnectionState.ToString() -eq "Connected")
+            })
         }
 
-        if ($adapters.Count -gt 0) {
+        # Supplement / fallback via .NET NetworkInterface so Wi-Fi-only or USB wireless NICs are always detected
+        $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $adapters  = New-Object System.Collections.ArrayList
+        foreach ($ad in $rawAdapters) {
+            if ($ad -and $ad.Name -and $seenNames.Add($ad.Name)) {
+                [void]$adapters.Add($ad)
+            }
+        }
+        try {
+            $niList = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+            foreach ($ni in $niList) {
+                if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+                $niType = $ni.NetworkInterfaceType.ToString()
+                if ($niType -ne "Wireless80211" -and $niType -ne "Ethernet" -and $niType -ne "GigabitEthernet" -and $niType -ne "FastEthernetT") { continue }
+                if (-not $seenNames.Add($ni.Name)) { continue }
+
+                $macRaw = $ni.GetPhysicalAddress().ToString()
+                $macFmt = if ($macRaw -and $macRaw.Length -eq 12) {
+                    ($macRaw -replace '(.{2})(?!$)', '$1-')
+                } else { $macRaw }
+                $spdBps = [double]$ni.Speed
+                $spdFmt = if ($spdBps -ge 1e9) {
+                    "$([Math]::Round($spdBps / 1e9, 2)) Gbps"
+                } elseif ($spdBps -ge 1e6) {
+                    "$([Math]::Round($spdBps / 1e6, 0)) Mbps"
+                } elseif ($spdBps -gt 0) {
+                    "$([Math]::Round($spdBps / 1e3, 0)) Kbps"
+                } else {
+                    "Unknown"
+                }
+
+                [void]$adapters.Add([PSCustomObject]@{
+                    Name                 = $ni.Name
+                    Status               = "Up"
+                    MacAddress           = $macFmt
+                    LinkSpeed            = $spdFmt
+                    InterfaceDescription = $ni.Description
+                    Virtual              = ($ni.Name -match $virtualPattern -or $ni.Description -match $virtualPattern)
+                    IsWireless           = ($niType -eq "Wireless80211")
+                })
+            }
+        } catch { }
+
+        # Query netsh wlan once if any Wi-Fi adapter is present
+        $wlanOutput = $null
+        $realAdapters = New-Object System.Collections.ArrayList
+        $virtAdapters = New-Object System.Collections.ArrayList
+
+        foreach ($adapter in $adapters) {
+            $isVirt = $false
+            if ($adapter.PSObject.Properties["Virtual"] -and [bool]$adapter.Virtual) { $isVirt = $true }
+            if ($adapter.Name -match $virtualPattern -or "$($adapter.InterfaceDescription)" -match $virtualPattern) { $isVirt = $true }
+            if ($isVirt) {
+                [void]$virtAdapters.Add($adapter)
+            } else {
+                [void]$realAdapters.Add($adapter)
+            }
+        }
+
+        if ($realAdapters.Count -gt 0) {
             [void]$bodyLines.Add(@{ Text = "Connected Adapters:"; Color = "Green" })
-            foreach ($adapter in $adapters) {
-                $signal = $null
-                [void]$bodyLines.Add(@{ Text = " - $($adapter.Name): $($adapter.Status)"; Color = "Green" })
-                [void]$bodyLines.Add(@{ Text = " - MAC: $($adapter.MacAddress)"; Color = "Green" })
+            foreach ($adapter in $realAdapters) {
+                $signal   = $null
+                $ssid     = $null
+                $isWifi   = ($adapter.PSObject.Properties["IsWireless"] -and [bool]$adapter.IsWireless) -or
+                            ($adapter.Name -match $wifiPattern) -or
+                            ("$($adapter.InterfaceDescription)" -match $wifiPattern)
+                $linkType = if ($isWifi) { "Wi-Fi" } else { "Wired" }
+
+                [void]$bodyLines.Add(@{ Text = " - $($adapter.Name) [$linkType]: $($adapter.Status)"; Color = "Green" })
+                if ($adapter.MacAddress) {
+                    [void]$bodyLines.Add(@{ Text = " - MAC: $($adapter.MacAddress)"; Color = "Green" })
+                }
                 [void]$bodyLines.Add(@{ Text = " - Link Speed: $($adapter.LinkSpeed)"; Color = "Green"; Bold = $true; Underline = $true })
 
-                if ($adapter.Name -like "*Wi-Fi*" -or $adapter.InterfaceDescription -like "*Wi-Fi*" -or $adapter.InterfaceDescription -like "*Wireless*") {
+                if ($isWifi) {
                     try {
-                        $sigMatch = ((netsh wlan show interfaces) -Match '^\s+Signal' -Replace '^\s+Signal\s+:\s+', '') | Out-String
-                        if (-not [string]::IsNullOrWhiteSpace($sigMatch)) {
-                            $signal = $sigMatch.Trim()
-                            [void]$bodyLines.Add(@{ Text = " - Signal Strength: $signal"; Color = "Green"; Bold = $true; Underline = $true })
+                        if ($null -eq $wlanOutput) {
+                            $wlanOutput = @(netsh wlan show interfaces 2>$null)
+                        }
+                        if ($wlanOutput -and $wlanOutput.Count -gt 0) {
+                            $sigLine  = ($wlanOutput | Where-Object { $_ -match '^\s+Signal\s*:' } | Select-Object -First 1)
+                            $ssidLine = ($wlanOutput | Where-Object { $_ -match '^\s+SSID\s*:' } | Select-Object -First 1)
+                            if ($ssidLine) {
+                                $ssid = ($ssidLine -replace '^\s+SSID\s*:\s*', '').Trim()
+                                if ($ssid) {
+                                    [void]$bodyLines.Add(@{ Text = " - Wi-Fi SSID: $ssid"; Color = "Green" })
+                                }
+                            }
+                            if ($sigLine) {
+                                $signal = ($sigLine -replace '^\s+Signal\s*:\s*', '').Trim()
+                                if ($signal) {
+                                    [void]$bodyLines.Add(@{ Text = " - Signal Strength: $signal"; Color = "Green"; Bold = $true; Underline = $true })
+                                }
+                            }
                         }
                     } catch { }
                 }
 
                 [void]$dataList.Add([PSCustomObject]@{
                     Name           = $adapter.Name
+                    LinkType       = $linkType
                     Status         = $adapter.Status
                     MacAddress     = $adapter.MacAddress
                     LinkSpeed      = $adapter.LinkSpeed
+                    SSID           = $ssid
                     SignalStrength = $signal
                 })
                 $connected = $true
             }
         } else {
-            [void]$bodyLines.Add(@{ Text = "No connected adapters found."; Color = "Red" })
+            [void]$bodyLines.Add(@{ Text = "No connected wired Ethernet or Wi-Fi adapters found."; Color = "Red" })
+        }
+
+        if ($virtAdapters.Count -gt 0) {
+            foreach ($va in $virtAdapters) {
+                [void]$bodyLines.Add(@{ Text = " - $($va.Name): $($va.Status) [Virtual Switch - Informational]"; Color = "DimGray" })
+            }
         }
     } catch {
-        [void]$bodyLines.Add(@{ Text = "Error checking physical adapters: $($_.Exception.Message)"; Color = "Red" })
+        [void]$bodyLines.Add(@{ Text = "Error checking network adapters: $($_.Exception.Message)"; Color = "Red" })
     }
 
     $sw.Stop()
@@ -1800,12 +1895,12 @@ function Invoke-PhysicalLinkTest {
     $hdrColor   = if ($connected) { "Green" } else { "Red" }
 
     $lines = New-Object System.Collections.ArrayList
-    [void]$lines.Add(@{ Text = "Physical Link Test (${elapsedSec}s):"; Color = $hdrColor; Bold = $true })
+    [void]$lines.Add(@{ Text = "Data Link Test (${elapsedSec}s):"; Color = $hdrColor; Bold = $true })
     foreach ($bl in $bodyLines) { [void]$lines.Add($bl) }
 
     return [PSCustomObject]@{
-        Name       = "Physical Link"
-        Group      = "Physical Link"
+        Name       = "Data Link"
+        Group      = "Data Link"
         Passed     = $connected
         HasWarning = $false
         Skipped    = $false
@@ -2035,7 +2130,7 @@ function Invoke-DHCPAndIPHealthTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP & IP Health"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         HasWarning = $hasWarning
         Skipped    = $false
@@ -3167,7 +3262,7 @@ function Invoke-HTTPAndCaptivePortalTest {
             $req.Timeout = $TimeoutMs
             $req.ReadWriteTimeout = $TimeoutMs
             $req.AllowAutoRedirect = (-not $ep.IsNcsi)
-            $req.UserAgent = "NetDiag/17.13"
+            $req.UserAgent = "NetDiag/17.14"
             $task = $req.GetResponseAsync()
             [void]$reqJobs.Add([PSCustomObject]@{ Endpoint = $ep; Request = $req; Task = $task; Stopwatch = $reqSw; StartError = $null })
         } catch {
@@ -3661,7 +3756,7 @@ function Invoke-VoIPTest {
                 "CSeq: 1 OPTIONS`r`n" +
                 "Contact: <sip:netdiag@${sentinelIp}:${sipLocalPort}>`r`n" +
                 "Max-Forwards: 70`r`n" +
-                "User-Agent: NetDiag/17.13`r`n" +
+                "User-Agent: NetDiag/17.14`r`n" +
                 "Content-Length: 0`r`n`r`n"
             )
             $bytes = [System.Text.Encoding]::ASCII.GetBytes($sipMsg)
@@ -4344,7 +4439,7 @@ function Invoke-DHCPServerTrackerTest {
 
     return [PSCustomObject]@{
         Name       = "DHCP Server Tracker"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Passed     = $passed
         Skipped    = $skipped
         DurationMs = [int]$sw.ElapsedMilliseconds
@@ -6007,7 +6102,7 @@ $script:DiagramNodeCmdStates = @{
 }
 $script:HoveredDiagramNode = $null
 $script:DiagramNodeTooltips = @{
-    PC      = "Click to re-test This PC (Physical Link & DHCP Health)"
+    PC      = "Click to re-test This PC (Data Link & DHCP Health)"
     Gateway = "Click to re-test Gateway (Local Gateway Ping & Latency/Jitter)"
     DNS     = "Click to re-test DNS (Interface, Local & Public DNS)"
     ISP     = "Click to re-test ISP / WAN (ISP Gateway, PathPing, CGNAT & DNS Hijacking)"
@@ -6405,7 +6500,7 @@ function Populate-LiveStatusButtons {
     $btnWidth    = $RowWidth - 126
     $statusLeft  = $btnWidth + 4
     $timeLeft    = $statusLeft + 70
-    $groups      = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+    $groups      = @("Data Link", "GateWay", "DNS", "External", "Advanced")
 
     foreach ($grpName in $groups) {
         $items = @($script:TestRegistry | Where-Object { $_.IncludeInIndividual -and $_.Group -eq $grpName })
@@ -6997,7 +7092,7 @@ function Complete-DiagnosticRun {
 
     if ($script:RunState.ShowSummaryDialog) {
         $summary    = "`r`n=== Test Summary (Completed in ${elapsedSec}s) ===`r`n"
-        $groupOrder = @("Physical Link", "GateWay", "DNS", "External", "Advanced")
+        $groupOrder = @("Data Link", "GateWay", "DNS", "External", "Advanced")
         foreach ($grp in $groupOrder) {
             $grpResults = @($script:RunState.Results | Where-Object { $_.Group -eq $grp })
             if ($grpResults.Count -gt 0) {
@@ -7200,12 +7295,12 @@ function Start-SingleTestRun {
 
 function Start-PhysicalLinkRun {
     $tasks = @(
-        @{ Name = "Physical Link";    Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" },
-        @{ Name = "DHCP & IP Health"; Group = "Physical Link"; Command = "Invoke-DHCPAndIPHealthTest" }
+        @{ Name = "Data Link";    Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" },
+        @{ Name = "DHCP & IP Health"; Group = "Data Link"; Command = "Invoke-DHCPAndIPHealthTest" }
     )
     Start-DiagnosticRun `
-        -RunTitle "Physical Link & DHCP Tests" `
-        -HeaderText "=== Running Physical Link & DHCP Tests (Parallel) ===" `
+        -RunTitle "Data Link & DHCP Tests" `
+        -HeaderText "=== Running Data Link & DHCP Tests (Parallel) ===" `
         -Phases @(,$tasks) `
         -QueuedCommands @($tasks | ForEach-Object { $_.Command }) `
         -TotalTaskCount $tasks.Count `
@@ -7228,7 +7323,7 @@ function Start-DNSRun {
 }
 
 function Start-GateWayRun {
-    $p1 = @(@{ Name = "Physical Link"; Group = "Physical Link"; Command = "Invoke-PhysicalLinkTest" })
+    $p1 = @(@{ Name = "Data Link"; Group = "Data Link"; Command = "Invoke-PhysicalLinkTest" })
     $p2 = @(
         @{ Name = "Local Gateway Ping";    Group = "GateWay"; Command = "Invoke-LocalGatewayPingTest" },
         @{ Name = "ISP Gateway Ping";      Group = "GateWay"; Command = "Invoke-ISPGatewayPingTest" },
@@ -7625,7 +7720,7 @@ function Show-DHCPRenewStabilityDialog {
 
     $task = @{
         Name       = "DHCP Renew Consistency"
-        Group      = "Physical Link"
+        Group      = "Data Link"
         Command    = "Invoke-DHCPRenewConsistencyTest"
         Parameters = @{ Cycles = $cycles }
     }
@@ -9246,9 +9341,9 @@ $form.Controls.Add($menuStrip)
 
 <#-----------------------------------------Main Buttons----------------------------------------#>
 $tests = @(
-    @{ Name = "Physical Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static overrides." },
+    @{ Name = "Data Link"; Func = { Start-PhysicalLinkRun }; Description = "Checks adapter link/Wi-Fi signal, DHCP health, public IP on local NIC, and static overrides." },
     @{ Name = "DNS";           Func = { Start-DNSRun };          Description = "Runs interface DNS, local/AD DNS (with loopback & hosts checks), and fast public DNS resolution." },
-    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks physical link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and 3-pass parallel PathPing." },
+    @{ Name = "GateWay";       Func = { Start-GateWayRun };      Description = "Checks data link, then runs local/ISP gateway ping, LAN vs WAN jitter burst, and 3-pass parallel PathPing." },
     @{ Name = "External";      Func = { Start-ExternalRun };     Description = "Tests external ping, ports (80/443/53/M365), HTTP/captive portal/proxy/VPN, and 15 cloud services." }
 )
 

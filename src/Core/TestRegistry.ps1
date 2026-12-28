@@ -2,15 +2,15 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.13"
+$script:NetDiagVersion = "17.14"
 
 function Get-NetDiagTestRegistry {
     return @(
         # ---------------- Standard Tier (Run All Tests - fast, 100% portable, zero disk writes) ----------------
         [PSCustomObject]@{
             Id                     = "PhysicalLink"
-            Name                   = "Physical Link"
-            Group                  = "Physical Link"
+            Name                   = "Data Link"
+            Group                  = "Data Link"
             Tier                   = "Standard"
             Phase                  = 1
             Command                = "Invoke-PhysicalLinkTest"
@@ -19,12 +19,12 @@ function Get-NetDiagTestRegistry {
             IncludeInRunAll        = $true
             IncludeInAdvancedSuite = $true
             IncludeInIndividual    = $true
-            Description            = "Checks if network adapters have a physical link and reports Wi-Fi signal strength."
+            Description            = "Checks active wired Ethernet and Wi-Fi adapters (link speed, MAC, SSID, and Wi-Fi signal strength)."
         },
         [PSCustomObject]@{
             Id                     = "DHCPAndIPHealth"
             Name                   = "DHCP & IP Health"
-            Group                  = "Physical Link"
+            Group                  = "Data Link"
             Tier                   = "Standard"
             Phase                  = 2
             Command                = "Invoke-DHCPAndIPHealthTest"
