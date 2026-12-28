@@ -26,10 +26,11 @@ function Invoke-PhysicalLinkTest {
         }
 
         # Supplement / fallback via .NET NetworkInterface so Wi-Fi-only or USB wireless NICs are always detected
-        $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $seenNames = @{}
         $adapters  = New-Object System.Collections.ArrayList
         foreach ($ad in $rawAdapters) {
-            if ($ad -and $ad.Name -and $seenNames.Add($ad.Name)) {
+            if ($ad -and $ad.Name -and -not $seenNames.ContainsKey($ad.Name)) {
+                $seenNames[$ad.Name] = $true
                 [void]$adapters.Add($ad)
             }
         }
@@ -39,7 +40,8 @@ function Invoke-PhysicalLinkTest {
                 if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
                 $niType = $ni.NetworkInterfaceType.ToString()
                 if ($niType -ne "Wireless80211" -and $niType -ne "Ethernet" -and $niType -ne "GigabitEthernet" -and $niType -ne "FastEthernetT") { continue }
-                if (-not $seenNames.Add($ni.Name)) { continue }
+                if ($seenNames.ContainsKey($ni.Name)) { continue }
+                $seenNames[$ni.Name] = $true
 
                 $macRaw = $ni.GetPhysicalAddress().ToString()
                 $macFmt = if ($macRaw -and $macRaw.Length -eq 12) {
