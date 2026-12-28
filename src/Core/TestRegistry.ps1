@@ -2,7 +2,7 @@
 # Single source of truth for Standard vs. Advanced tiers, phased execution, standalone dependencies,
 # the Live Status & Quick Run drawer, and the floating Pop-Out Individual Tests window.
 
-$script:NetDiagVersion = "17.7"
+$script:NetDiagVersion = "17.8"
 
 function Get-NetDiagTestRegistry {
     return @(
@@ -208,7 +208,7 @@ function Get-NetDiagTestRegistry {
         [PSCustomObject]@{
             Id                     = "CGNAT"
             Name                   = "CGNAT Detection"
-            Group                  = "Advanced"
+            Group                  = "External"
             Tier                   = "Advanced"
             Phase                  = 3
             Command                = "Invoke-CGNATTest"
@@ -222,7 +222,7 @@ function Get-NetDiagTestRegistry {
         [PSCustomObject]@{
             Id                     = "DNSHijacking"
             Name                   = "DNS Hijacking Check"
-            Group                  = "Advanced"
+            Group                  = "External"
             Tier                   = "Advanced"
             Phase                  = 3
             Command                = "Invoke-DNSHijackingTest"

@@ -76,7 +76,7 @@ function Invoke-DNSHijackingTest {
 
     return [PSCustomObject]@{
         Name       = "DNS Hijacking Check"
-        Group      = "Advanced"
+        Group      = "External"
         Passed     = $passed
         HasWarning = $hasIssue
         Skipped    = $false
