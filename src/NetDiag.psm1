@@ -86,6 +86,7 @@ function Invoke-NetDiagSuite {
     try { $pool.ThreadOptions  = "ReuseThread" } catch { }
     $pool.Open()
 
+    $allJobs = New-Object System.Collections.ArrayList
     try {
         foreach ($phaseNum in @(1, 2, 3)) {
             $phaseItems = @($selected | Where-Object { $_.Phase -eq $phaseNum })
@@ -98,7 +99,9 @@ function Invoke-NetDiagSuite {
                 [void]$ps.AddCommand($entry.Command)
                 [void]$ps.AddParameter("Context", $context)
                 $handle = $ps.BeginInvoke()
-                [void]$jobs.Add([PSCustomObject]@{ Entry = $entry; PowerShell = $ps; Handle = $handle })
+                $jobObj = [PSCustomObject]@{ Entry = $entry; PowerShell = $ps; Handle = $handle; Disposed = $false }
+                [void]$jobs.Add($jobObj)
+                [void]$allJobs.Add($jobObj)
             }
 
             foreach ($job in $jobs) {
@@ -109,10 +112,20 @@ function Invoke-NetDiagSuite {
                     }
                 } finally {
                     try { $job.PowerShell.Dispose() } catch { }
+                    $job.Disposed = $true
                 }
             }
         }
     } finally {
+        # End-of-run cleanup: guarantee no orphaned worker pipelines remain active
+        foreach ($j in @($allJobs)) {
+            if ($j -and -not $j.Disposed -and $j.PowerShell) {
+                try { [void]$j.PowerShell.BeginStop($null, $null) } catch { }
+                try { $j.PowerShell.Dispose() } catch { }
+                $j.Disposed = $true
+            }
+        }
+        $allJobs.Clear()
         try { $pool.Close() } catch { }
         try { $pool.Dispose() } catch { }
     }

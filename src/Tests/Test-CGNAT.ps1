@@ -133,7 +133,7 @@ function Invoke-CGNATTest {
 
     return [PSCustomObject]@{
         Name       = "CGNAT Detection"
-        Group      = "Advanced"
+        Group      = "External"
         Passed     = $true
         HasWarning = $hasWarning
         Skipped    = $false

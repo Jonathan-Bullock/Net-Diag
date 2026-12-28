@@ -1,7 +1,8 @@
-# NetDiag v16.1 - Cloud Services Reachability Test (UI-free modular test)
+# NetDiag v17.8 - Cloud Services Reachability Test (UI-free modular test)
 
 function Invoke-CloudServicesTest {
     param(
+        [int]$TimeoutMs = 3000,
         [hashtable]$Context = $null,
         [hashtable]$CancelFlag = $null
     )
@@ -26,9 +27,9 @@ function Invoke-CloudServicesTest {
         [PSCustomObject]@{ Name = "NTP Pool";          Target = "pool.ntp.org" }
     )
 
-    # Fire all 15 pings concurrently (200ms timeout each)
+    # Fire all 15 pings concurrently (3-second timeout each)
     $targets     = @($addresses | ForEach-Object { $_.Target })
-    $pingResults = @(Invoke-ParallelPing -Targets $targets -Count 1 -TimeoutMs 200 -CancelFlag $CancelFlag)
+    $pingResults = @(Invoke-ParallelPing -Targets $targets -Count 1 -TimeoutMs $TimeoutMs -CancelFlag $CancelFlag)
 
     $successCount = 0
     $failureCount = 0

@@ -1,4 +1,4 @@
-# NetDiag v17.7 - Multi-Threaded Modular Network Diagnostics Tool
+# NetDiag v17.8 - Multi-Threaded Modular Network Diagnostics Tool
 # Compatible with Windows PowerShell 5.1, PowerShell 7+, and PS2EXE
 # 100% portable as a single file (no external config files required).
 
@@ -953,6 +953,8 @@ $script:RunState = @{
     Results           = $null
     ShowSummaryDialog = $false
     CancelFlag        = $null
+    CancelStopwatch   = $null
+    NeedsPoolRecycle  = $false
 }
 
 $script:UiTimer = New-Object System.Windows.Forms.Timer
@@ -1040,7 +1042,8 @@ function Start-DiagnosticRun {
 
     if ($script:RunState.IsRunning) { return }
 
-    if (-not $script:RunspacePool) {
+    if (-not $script:RunspacePool -or $script:RunState.NeedsPoolRecycle) {
+        $script:RunState.NeedsPoolRecycle = $false
         Initialize-RunspacePool -MaxThreads $script:MaxThreads
     }
 
@@ -1090,6 +1093,7 @@ function Start-DiagnosticRun {
     $script:RunState.Results           = New-Object System.Collections.ArrayList
     $script:RunState.ShowSummaryDialog = $ShowSummaryDialog
     $script:RunState.CancelFlag        = [hashtable]::Synchronized(@{ Cancelled = $false })
+    $script:RunState.CancelStopwatch   = $null
 
     Set-TestButtonsEnabled -Enabled $false
 
@@ -1111,11 +1115,115 @@ function Start-DiagnosticRun {
     $script:UiTimer.Start()
 }
 
+function Invoke-OrphanedTaskCleanup {
+    param(
+        [switch]$WasCancelled,
+        [switch]$OnExit
+    )
+
+    $cleanedJobs = 0
+    $forcedAbort = $false
+
+    # 1. Clear any remaining queued phases
+    if ($script:RunState.PhaseQueue) {
+        try { $script:RunState.PhaseQueue.Clear() } catch { }
+    }
+
+    # 2. Stop & dispose any lingering shared-context snapshot pipeline
+    if ($script:RunState.ContextJob) {
+        $cj = $script:RunState.ContextJob
+        $script:RunState.ContextJob = $null
+        $cleanedJobs++
+        try {
+            if ($cj.Handle -and -not $cj.Handle.IsCompleted) {
+                $forcedAbort = $true
+                $cj.PowerShell.BeginStop($null, $null) | Out-Null
+            } else {
+                $cj.PowerShell.Dispose()
+            }
+        } catch { }
+    }
+
+    # 3. Stop & dispose any lingering worker PowerShell pipelines
+    if ($script:RunState.ActiveJobs) {
+        foreach ($job in @($script:RunState.ActiveJobs)) {
+            if ($job -and $job.PowerShell) {
+                if (-not $job.Done -or ($job.Handle -and -not $job.Handle.IsCompleted)) {
+                    $cleanedJobs++
+                    $forcedAbort = $true
+                    try { $job.PowerShell.BeginStop($null, $null) | Out-Null } catch { }
+                } else {
+                    try { $job.PowerShell.Dispose() } catch { }
+                }
+                $job.Done = $true
+                try { if ($job.Stopwatch) { $job.Stopwatch.Stop() } } catch { }
+            }
+        }
+        try { $script:RunState.ActiveJobs.Clear() } catch { }
+    }
+
+    # Release shared context reference
+    $script:RunState.SharedContext   = $null
+    $script:RunState.CancelStopwatch = $null
+
+    # If any background pipeline had to be force-abandoned, close the old pool asynchronously
+    # and mark for clean re-initialization on the next run so no stuck worker thread lingers
+    if ($forcedAbort -and -not $OnExit) {
+        $script:RunState.NeedsPoolRecycle = $true
+        Close-RunspacePool -Async
+    }
+
+    # 4. Sweep Live Status rows & live network diagram so nothing stays stuck in Running/Queued/Cancelling
+    if (-not $OnExit) {
+        $fallbackLabel = if ($WasCancelled) { "Cancelled" } else { "Idle" }
+        $fallbackColor = if ($WasCancelled) { [System.Drawing.Color]::DarkOrange } else { [System.Drawing.Color]::DimGray }
+        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
+            $curState = $script:StatusRowByKey[$cmdKey].State
+            if ($curState -eq "Queued" -or $curState -eq "Cancelling" -or $curState -eq "Running...") {
+                Set-TestRowState -Command $cmdKey -StateText $fallbackLabel -TimeText "-" -Color $fallbackColor
+                Update-DiagramCommandState -Command $cmdKey -State "Idle"
+            }
+        }
+        # Also clear any Running diagram nodes whose commands aren't in StatusRowByKey (e.g. Beta tests)
+        foreach ($nodeKey in $script:DiagramNodeOrder) {
+            $map = $script:DiagramNodeCmdStates[$nodeKey]
+            foreach ($ck in @($map.Keys)) {
+                if ($map[$ck] -eq "Running") {
+                    $map.Remove($ck)
+                }
+            }
+        }
+        if ($diagramPanel) { $diagramPanel.Invalidate() }
+    }
+
+    # 5. Clean up any orphaned NetDiagLLDP_* ETW packet capture sessions or temp .etl files (Admin only)
+    if ($script:IsRunningAsAdmin) {
+        try {
+            if (Get-Command -Name "Get-NetEventSession" -ErrorAction SilentlyContinue) {
+                $orphanedSessions = @(Get-NetEventSession -Name "NetDiagLLDP_*" -ErrorAction SilentlyContinue)
+                foreach ($os in $orphanedSessions) {
+                    try { Stop-NetEventSession -Name $os.Name -ErrorAction SilentlyContinue | Out-Null } catch { }
+                    try { Remove-NetEventSession -Name $os.Name -ErrorAction SilentlyContinue | Out-Null } catch { }
+                }
+            }
+        } catch { }
+        try {
+            Get-ChildItem -Path $env:TEMP -Filter "NetDiagLLDP_*.etl" -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        } catch { }
+    }
+
+    return $cleanedJobs
+}
+
 function Stop-DiagnosticRun {
     if (-not $script:RunState.IsRunning) { return }
 
     if ($script:RunState.CancelFlag) {
         $script:RunState.CancelFlag.Cancelled = $true
+    }
+    if (-not $script:RunState.CancelStopwatch) {
+        $script:RunState.CancelStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     }
     if ($script:RunState.PhaseQueue) {
         $script:RunState.PhaseQueue.Clear()
@@ -1143,15 +1251,12 @@ function Complete-DiagnosticRun {
     $script:RunState.IsRunning = $false
     Set-TestButtonsEnabled -Enabled $true
 
+    # Guaranteed end-of-run cleanup task: verify zero orphaned pipelines, UI states, or capture sessions remain
+    $cleanedCount = Invoke-OrphanedTaskCleanup -WasCancelled:$wasCancelled
+
     if ($wasCancelled) {
-        foreach ($cmdKey in $script:StatusRowByKey.Keys) {
-            $curState = $script:StatusRowByKey[$cmdKey].State
-            if ($curState -eq "Queued" -or $curState -eq "Cancelling" -or $curState -eq "Running...") {
-                Set-TestRowState -Command $cmdKey -StateText "Cancelled" -TimeText "-" -Color ([System.Drawing.Color]::DarkOrange)
-                Update-DiagramCommandState -Command $cmdKey -State "Idle"
-            }
-        }
-        Write-OutputBox "`r`n=== $($script:RunState.RunTitle) Cancelled (${elapsedSec}s) ===`r`n" "DarkOrange"
+        $cleanNote = if ($cleanedCount -gt 0) { " (cleaned up $cleanedCount orphaned task(s))" } else { "" }
+        Write-OutputBox "`r`n=== $($script:RunState.RunTitle) Cancelled (${elapsedSec}s)$cleanNote ===`r`n" "DarkOrange"
         Update-Progress -Value 0 -StatusText "Cancelled (Threads: $($script:MaxThreads))"
         return
     }
@@ -1182,6 +1287,13 @@ function Complete-DiagnosticRun {
 $script:UiTimer.Add_Tick({
     if (-not $script:RunState.IsRunning) {
         $script:UiTimer.Stop()
+        return
+    }
+
+    # Cancel safety watchdog: if a cancelled socket/task hasn't stopped within 4s, force-clean it so UI never hangs
+    if ($script:RunState.CancelFlag -and $script:RunState.CancelFlag.Cancelled -and
+        $script:RunState.CancelStopwatch -and $script:RunState.CancelStopwatch.Elapsed.TotalSeconds -ge 4.0) {
+        Complete-DiagnosticRun
         return
     }
 
@@ -1424,10 +1536,10 @@ function Start-DiagramNodeRun {
             $p1 = @(
                 @{ Name = "ISP Gateway Ping";      Group = "GateWay";  Command = "Invoke-ISPGatewayPingTest" },
                 @{ Name = "Traceroute / PathPing"; Group = "GateWay";  Command = "Invoke-TraceRouteTest" },
-                @{ Name = "DNS Hijacking Check";   Group = "Advanced"; Command = "Invoke-DNSHijackingTest" }
+                @{ Name = "DNS Hijacking Check";   Group = "External"; Command = "Invoke-DNSHijackingTest" }
             )
             $p2 = @(
-                @{ Name = "CGNAT Detection";       Group = "Advanced"; Command = "Invoke-CGNATTest" }
+                @{ Name = "CGNAT Detection";       Group = "External"; Command = "Invoke-CGNATTest" }
             )
             $allCmds = @($p1 + $p2 | ForEach-Object { $_.Command })
             Start-DiagnosticRun `
@@ -2794,6 +2906,7 @@ Initialize-RunspacePool -MaxThreads $script:MaxThreads
 $form.Add_FormClosed({
     $wasRunning = $script:RunState.IsRunning
     try { Stop-DiagnosticRun } catch { }
+    try { [void](Invoke-OrphanedTaskCleanup -WasCancelled:$wasRunning -OnExit) } catch { }
     try { $script:UiTimer.Stop(); $script:UiTimer.Dispose() } catch { }
     try { $script:OutageTimer.Stop(); $script:OutageTimer.Dispose() } catch { }
     try { if ($script:TrayIcon) { $script:TrayIcon.Visible = $false; $script:TrayIcon.Dispose() } } catch { }

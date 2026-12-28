@@ -8,7 +8,7 @@
       3. dist/NetDiag-V<Version>.exe       - Optional compiled GUI executable when -CompileExe is specified (requires PS2EXE)
          Automatically embeds the Jo-Labs icon from src/Assets/jo-labs.ico (sourced from https://jo-labs.net/).
 .PARAMETER Version
-    Release version string (default: 17.7).
+    Release version string (default: 17.8).
 .PARAMETER CompileExe
     Compiles dist/NetDiag-V<Version>.exe via PS2EXE using the Jo-Labs icon.
 .PARAMETER IconPath
@@ -25,7 +25,7 @@
     .\Build-NetDiag.ps1 -CompileExe -RefreshIcon
 #>
 param(
-    [string]$Version = "17.7",
+    [string]$Version = "17.8",
     [switch]$CompileExe,
     [string]$IconPath = "",
     [switch]$RefreshIcon,
